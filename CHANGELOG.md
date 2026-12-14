@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.1.1...v0.2.0) (2026-12-14)
+
+
+### Features
+
+* complete selector inspection and add an isolated approval endpoint ([#13](https://github.com/mikomiel/unifi-agent-mcp/issues/13)) ([4c84e83](https://github.com/mikomiel/unifi-agent-mcp/commit/4c84e83e9201377f86b29f9e195abe4c12be038a)), closes [#10](https://github.com/mikomiel/unifi-agent-mcp/issues/10)
+* support full firewall policy selectors in approval requests ([#14](https://github.com/mikomiel/unifi-agent-mcp/issues/14)) ([f36f4fe](https://github.com/mikomiel/unifi-agent-mcp/commit/f36f4fed4890502ae030bdd853b3c7b0b6e05614)), closes [#11](https://github.com/mikomiel/unifi-agent-mcp/issues/11)
+* support zone-pair ordering and traffic-matching-list approvals ([#15](https://github.com/mikomiel/unifi-agent-mcp/issues/15)) ([1019abb](https://github.com/mikomiel/unifi-agent-mcp/commit/1019abbbf1be1df3c0b33b80ef64e7d9decd7b87)), closes [#12](https://github.com/mikomiel/unifi-agent-mcp/issues/12)
+
 ## [0.1.1](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.1.0...v0.1.1) (2026-11-19)
 
 
