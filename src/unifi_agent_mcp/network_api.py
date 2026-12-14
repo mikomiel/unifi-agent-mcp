@@ -411,6 +411,22 @@ _FILTER_KEYS = frozenset(
         "startTime",
         "stopTime",
         "days",
+        "name",
+        "macAddresses",
+        "vpnServerIds",
+        "regions",
+        "applicationIds",
+        "applicationCategoryIds",
+        "siteToSiteVpnTunnelId",
+        "ipv6IidFilter",
+        "ipv6Iid",
+        "protocolNumber",
+        "typenameFilter",
+        "repeatOnDays",
+        "date",
+        "startDate",
+        "stopDate",
+        "timeFilter",
     }
 )
 
@@ -511,6 +527,7 @@ def normalize_policy(raw: dict[str, Any]) -> dict[str, Any]:
         "connection_states": _strings(raw.get("connectionStateFilter")),
         "ipsec_filter": _text(raw.get("ipsecFilter")),
         "logging_enabled": _boolean(raw.get("loggingEnabled")),
+        "report_flow_enabled": _boolean(raw.get("reportFlowEnabled")),
         "schedule": filters["schedule"][0],
         "metadata": _metadata(raw.get("metadata")),
     }
