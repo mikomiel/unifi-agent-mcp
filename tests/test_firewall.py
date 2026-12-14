@@ -24,8 +24,8 @@ from unifi_agent_mcp.firewall import (
     CreateRule,
     EditRule,
     FirewallController,
+    PolicyProposal,
     PolicyScope,
-    Proposal,
     RuleTarget,
 )
 from unifi_agent_mcp.network_api import UniFiApiError, UniFiNetworkApi, api_config
@@ -608,7 +608,7 @@ def existing_rule(controller, **fields):
 
 def delivered(proposal):
     """The proposal as the executor receives it: through the broker's JSON."""
-    return Proposal.model_validate_json(proposal.model_dump_json())
+    return PolicyProposal.model_validate_json(proposal.model_dump_json())
 
 
 def stored_body(api):
@@ -1290,7 +1290,7 @@ def test_recheck_refuses_an_update_of_a_rule_outside_the_profile():
     stored = existing_rule(controller)
     api.policy["destination"] = on_destination(DOMAIN)
     target = RuleTarget(site_id=SITE, source_zone=SOURCE, destination_zone=DESTINATION)
-    forged = Proposal(
+    forged = PolicyProposal(
         operation="update",
         target=target,
         policy_id=POLICY,

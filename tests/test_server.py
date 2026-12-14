@@ -86,6 +86,10 @@ APPROVAL_TOOLS = {
     "unifi_firewall_create_request",
     "unifi_firewall_update_request",
     "unifi_firewall_delete_request",
+    "unifi_firewall_reorder_request",
+    "unifi_traffic_list_create_request",
+    "unifi_traffic_list_update_request",
+    "unifi_traffic_list_delete_request",
     "unifi_firewall_request_status",
 }
 SITE = UUID("a1000000-0000-4000-8000-000000000001")

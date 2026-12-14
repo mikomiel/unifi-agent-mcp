@@ -2,7 +2,7 @@
 
 UniFi Agent MCP lets agents inspect UniFi Network sites and firewall policies through the Model Context Protocol.
 
-The service starts in read-only mode. An opt-in approval mode lets authorized callers request creation, editing, and deletion of user-defined firewall rules. An operator approves the exact proposed change before a dedicated executor applies it and reads back the result. [Privilege Broker](https://github.com/mikomiel/privilege-broker)
+The service starts in read-only mode. An opt-in approval mode lets authorized callers request changes to user-defined firewall rules, to the order of those rules in a zone pair, and to traffic matching lists. An operator approves the exact proposed change before a dedicated executor applies it and reads back the result. [Privilege Broker](https://github.com/mikomiel/privilege-broker)
 
 The integration targets the UniFi Network Integration API. Find the API reference for your installed version under **UniFi Network → Integrations**. [Ubiquiti's API guide](https://help.ui.com/hc/en-us/articles/30076656117655-Getting-Started-with-the-Official-UniFi-API)
 
@@ -23,18 +23,49 @@ configuration, active clients, firewall policy inspection, and endpoint tracing.
 
 ## Enable firewall requests
 
-Set `UNIFI_FIREWALL_SCOPE_FILE` to a JSON file containing a non-empty
-`targets` array. Each target names `site_id`, `source_zone`, and
-`destination_zone` UUIDs. The optional `protected_policy_ids` array
-names rules to protect. Admit only intended data zone pairs. Keep gateway
-management pairs outside the configured targets.
+Set `UNIFI_FIREWALL_SCOPE_FILE` to a JSON file that names what the
+service and the executor may change. It needs a non-empty `targets`
+array, a non-empty `traffic_list_sites` array, or both. Each target names
+`site_id`, `source_zone`, and `destination_zone` UUIDs. Admit only
+intended data zone pairs. Keep gateway management pairs outside the
+configured targets. The other fields are optional:
+
+- `protected_policy_ids`: UUIDs of rules that no request may edit,
+  delete, or move.
+- `allow_reorder`: `true` lets a request set the order of the
+  user-defined rules in each target zone pair. It needs `targets`. The
+  default is `false`.
+- `traffic_list_sites`: UUIDs of the sites where a request may create,
+  update, and delete traffic matching lists.
+- `traffic_list_exceptions`: an object that maps a traffic matching list
+  UUID to an array of rule UUIDs. An update of that list may reach those
+  rules even when they are protected or outside the targets.
+
+```json
+{
+  "targets": [
+    {
+      "site_id": "a1000000-0000-4000-8000-000000000001",
+      "source_zone": "a1000000-0000-4000-8000-000000000002",
+      "destination_zone": "a1000000-0000-4000-8000-000000000003"
+    }
+  ],
+  "protected_policy_ids": ["a2000000-0000-4000-8000-000000000001"],
+  "allow_reorder": true,
+  "traffic_list_sites": ["a1000000-0000-4000-8000-000000000001"],
+  "traffic_list_exceptions": {
+    "a3000000-0000-4000-8000-000000000001": [
+      "a2000000-0000-4000-8000-000000000001"
+    ]
+  }
+}
+```
 
 Provide distinct, high-entropy `UNIFI_MCP_READ_TOKEN` and
 `UNIFI_MCP_REQUEST_TOKEN` values. The enabled MCP binds loopback on
 `UNIFI_MCP_PORT` (default 8080) and requires a TLS frontend for remote
 clients. The request token can submit and inspect operator-approved
-create, edit, and delete requests on the shared MCP. The read token
-grants inspection.
+requests on the shared MCP. The read token grants inspection.
 
 An embedding application can serve the approval tools on a dedicated
 endpoint instead: call `create_server(..., approval=..., isolated_approval=True)`
@@ -48,13 +79,75 @@ Configure `UNIFI_BROKER_URL`, `UNIFI_BROKER_CLIENT_CERT_FILE`,
 `UNIFI_BROKER_CLIENT_KEY_FILE`, and the optional `UNIFI_BROKER_CA_FILE`
 for the caller's broker mTLS identity. Requests return a broker approval
 link and request ID. The status tool reports approval and verified
-execution separately. Use a broker that implements the UniFi approval
-family.
+execution separately. Use [privilege-broker](https://github.com/mikomiel/privilege-broker)
+0.4.0 or later, which implements the UniFi approval family with reorder
+and traffic matching list operations. The broker applies its own UniFi
+policy. Mirror `allow_reorder` and `traffic_list_sites` there, because
+the broker refuses an operation that its policy does not enable.
 
-The first rule profile creates disabled IPv4 allow or block rules in
-the requested zone pair. Edits support the name, description, logging,
-and enabled state while preserving existing match criteria. Updates
-and deletes require an admitted user-defined policy.
+## Approval requests
+
+Each request tool builds a typed proposal, sends it to the broker, and
+returns the request ID and the approval link. No tool writes to the
+controller, and every request must stay inside the scope file.
+
+| Tool | Request |
+| --- | --- |
+| `unifi_firewall_create_request` | Create a disabled rule. |
+| `unifi_firewall_update_request` | Replace or clear fields of a user-defined rule. |
+| `unifi_firewall_delete_request` | Delete a user-defined rule. |
+| `unifi_firewall_reorder_request` | Set the order of the user-defined rules in one zone pair. |
+| `unifi_traffic_list_create_request` | Create a traffic matching list. |
+| `unifi_traffic_list_update_request` | Replace the name and items of a list. |
+| `unifi_traffic_list_delete_request` | Delete a list that no rule references. |
+| `unifi_firewall_request_status` | Read the approval and the verified outcome. |
+
+A create or an edit of a rule uses the Integration API field names:
+`name`, `description`, `action`, `source`, `destination`,
+`ipProtocolScope`, `connectionStateFilter`, `ipsecFilter`, `schedule`,
+`loggingEnabled`, and `reportFlowEnabled`. A create always starts
+disabled. An edit replaces the fields it names, clears the fields it
+lists in `clear`, and keeps the rest. The rule profile is a closed subset
+of the API. The service refuses a selector outside it (domain, region,
+application, site-to-site tunnel, and ICMP type filters) and an edit of a
+rule that already holds one. An edit or a delete needs an unprotected
+user-defined rule in a configured zone pair.
+
+A reorder names the complete new order of the user-defined rules of one
+zone pair as `beforeSystemDefined` and `afterSystemDefined` arrays of rule
+UUIDs, the way the controller reports it. It must be a changed
+permutation of the current order. A protected rule keeps its array and its
+position. The executor writes the order through the ordering endpoint and
+accepts the result only when the controller reports exactly that order.
+
+A traffic matching list has a `name`, a `type`, and 1 to 2,000 `items`. A
+`PORTS` list takes `PORT_NUMBER` and `PORT_NUMBER_RANGE` items. An
+`IPV4_ADDRESSES` list takes `IP_ADDRESS`, `SUBNET`, and
+`IP_ADDRESS_RANGE` items. An `IPV6_ADDRESSES` list takes `IP_ADDRESS` and
+`SUBNET` items. The service canonicalizes addresses. It refuses scoped
+IPv6, a subnet with host bits, a repeated item, and a request that leaves
+the list unchanged. An update cannot change the type.
+
+A list can be shared by rules in any zone pair. The service scans every
+firewall policy of the site for references to the list when it builds the
+request, and the executor scans again just before it writes. A scan that
+fails, truncates, or returns an incomplete set of pages refuses the change
+with `UNIFI_SCAN_INCOMPLETE`. A delete is refused while any policy
+references the list. An update is refused when a system-defined, derived,
+or default-index policy references the list, or when a protected policy or
+a policy outside the configured zone pairs does. Both refusals report
+`UNIFI_TRAFFIC_LIST_REFERENCED`. With `traffic_list_exceptions`, the
+operator accepts a protected or out-of-scope rule for one list. No
+exception covers a system-defined, derived, or default-index policy. The
+scan sees only the policies that the Integration API returns, and the API
+has no conditional write, so a reference that appears after the final scan
+goes unnoticed.
+
+The broker refuses a proposal over 32 KiB of canonical JSON. An update
+carries the current list and the new one, so a list of several hundred
+items can reach the limit. The service then refuses the request with
+`UNIFI_INPUT_INVALID`, and a refusal by the broker reports
+`UNIFI_BROKER_REFUSED`.
 
 ## Run the trusted executor
 
@@ -65,6 +158,15 @@ to the pinned OpenSSH Ed25519 public key. Give only this process
 `UNIFI_NETWORK_WRITE_KEY`. Supply the same controller URL, trust
 configuration, and firewall scope. Each invocation drains a bounded
 approved queue and records read-back or uncertainty for each claim.
+
+The executor needs privilege-broker 0.4.0 or later. It sends the header
+`X-UniFi-Executor-Capabilities: policy,reorder,traffic_list` on each work,
+claim, and recovery request. The broker lists, grants, and recovers a
+reorder or list operation only for an executor that sends it. A traffic
+matching list result carries `observed_list_id`, and a reorder result
+carries no observed ID. The executor applies only what its own scope file
+allows, so keep `allow_reorder` and `traffic_list_sites` the same as in
+the broker's UniFi policy.
 
 Use [GitHub Issues](https://github.com/mikomiel/unifi-agent-mcp/issues) for defects and feature requests. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
