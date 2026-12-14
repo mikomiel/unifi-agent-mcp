@@ -36,6 +36,14 @@ clients. The request token can submit and inspect operator-approved
 create, edit, and delete requests on the shared MCP. The read token
 grants inspection.
 
+An embedding application can serve the approval tools on a dedicated
+endpoint instead: call `create_server(..., approval=..., isolated_approval=True)`
+without an `auth` provider. The tools then carry no scope check, so the
+deployer's transport or network admission must restrict that endpoint to
+approved requesters. Without the opt-in, an unauthenticated server refuses to
+register them. The `unifi-agent-mcp` command does not use this option and still
+requires both tokens.
+
 Configure `UNIFI_BROKER_URL`, `UNIFI_BROKER_CLIENT_CERT_FILE`,
 `UNIFI_BROKER_CLIENT_KEY_FILE`, and the optional `UNIFI_BROKER_CA_FILE`
 for the caller's broker mTLS identity. Requests return a broker approval

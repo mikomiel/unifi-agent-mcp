@@ -777,3 +777,347 @@ def test_endpoint_trace_exposes_an_omitted_selector_member(matching_list) -> Non
     assert trace["matches"][0]["policy_references"] == []
     assert trace["partial"] is True
     assert trace["truncated"] is True
+
+
+VPN_SERVER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+TUNNEL_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+SCHEDULE_TIME = {"startTime": "08:00", "stopTime": "17:00"}
+PORTS_FILTER = {
+    "type": "PORTS",
+    "matchOpposite": False,
+    "items": [
+        {"type": "PORT_NUMBER", "value": 443},
+        {"type": "PORT_NUMBER_RANGE", "start": 8000, "stop": 8080},
+    ],
+}
+LIST_PORTS_FILTER = {
+    "type": "TRAFFIC_MATCHING_LIST",
+    "matchOpposite": False,
+    "trafficMatchingListId": FixtureApi.list_id,
+}
+MAC_FILTER = {
+    "type": "MAC_ADDRESS",
+    "macAddressFilter": {"macAddresses": ["00:00:5e:00:53:01"]},
+}
+LIST_ADDRESS_FILTER = {
+    "type": "IP_ADDRESS",
+    "ipAddressFilter": {
+        "type": "TRAFFIC_MATCHING_LIST",
+        "matchOpposite": False,
+        "trafficMatchingListId": FixtureApi.list_id,
+    },
+    "portFilter": LIST_PORTS_FILTER,
+}
+LIST_PORT_FILTER = {"type": "PORT", "portFilter": LIST_PORTS_FILTER}
+
+
+def with_unknown_keys(value: Any) -> Any:
+    """Add an unlisted key at every object level of a synthetic selector."""
+    if isinstance(value, dict):
+        entries = {key: with_unknown_keys(item) for key, item in value.items()}
+        return {**entries, "secret": "must-not-leak"}
+    if isinstance(value, list):
+        return [with_unknown_keys(item) for item in value]
+    return value
+
+
+def selector_policy(**fields: Any) -> dict[str, Any]:
+    return {
+        "id": FixtureApi.policy_id,
+        "name": "Selector policy",
+        "enabled": True,
+        "index": 20,
+        "action": {"type": "ALLOW", "allowReturnTraffic": True},
+        "source": {"zoneId": FixtureApi.zone_id},
+        "destination": {"zoneId": FixtureApi.zone_id},
+        "ipProtocolScope": {"ipVersion": "IPV4"},
+        "loggingEnabled": False,
+        "metadata": {"origin": "USER_DEFINED"},
+        **fields,
+    }
+
+
+@pytest.mark.parametrize(
+    ("side", "traffic_filter"),
+    [
+        pytest.param("source", MAC_FILTER, id="mac-address"),
+        pytest.param(
+            "source",
+            {
+                "type": "VPN_SERVER",
+                "vpnServerFilter": {
+                    "vpnServerIds": [VPN_SERVER_ID],
+                    "matchOpposite": False,
+                },
+            },
+            id="vpn-server",
+        ),
+        pytest.param(
+            "source",
+            {
+                "type": "NETWORK",
+                "networkFilter": {
+                    "networkIds": [FixtureApi.network_id],
+                    "matchOpposite": False,
+                },
+            },
+            id="network",
+        ),
+        pytest.param(
+            "source",
+            {
+                "type": "IP_ADDRESS",
+                "ipAddressFilter": {
+                    "type": "IP_ADDRESSES",
+                    "matchOpposite": False,
+                    "items": [
+                        {"type": "IP_ADDRESS", "value": "192.0.2.10"},
+                        {
+                            "type": "IP_ADDRESS_RANGE",
+                            "start": "192.0.2.20",
+                            "stop": "192.0.2.30",
+                        },
+                        {"type": "SUBNET", "value": "198.51.100.0/24"},
+                    ],
+                },
+                "portFilter": PORTS_FILTER,
+            },
+            id="ip-addresses-and-ports",
+        ),
+        pytest.param("destination", LIST_ADDRESS_FILTER, id="traffic-matching-lists"),
+        pytest.param(
+            "source",
+            {"type": "REGION", "regionFilter": {"regions": ["PL", "DE"]}},
+            id="region",
+        ),
+        pytest.param(
+            "destination",
+            {
+                "type": "APPLICATION",
+                "applicationFilter": {"applicationIds": [101, 102]},
+            },
+            id="application",
+        ),
+        pytest.param(
+            "destination",
+            {
+                "type": "APPLICATION_CATEGORY",
+                "applicationCategoryFilter": {"applicationCategoryIds": [7]},
+            },
+            id="application-category",
+        ),
+        pytest.param(
+            "source",
+            {
+                "type": "SITE_TO_SITE_VPN_TUNNEL",
+                "siteToSiteVpnTunnelFilter": {"siteToSiteVpnTunnelId": TUNNEL_ID},
+            },
+            id="site-to-site-vpn-tunnel",
+        ),
+        pytest.param(
+            "destination",
+            {
+                "type": "IPV6_IID",
+                "ipv6IidFilter": {"ipv6Iid": "::1234", "matchOpposite": False},
+            },
+            id="ipv6-interface-identifier",
+        ),
+    ],
+)
+def test_policy_traffic_filters_keep_every_nested_selector_key(
+    side: str, traffic_filter: dict[str, Any]
+) -> None:
+    raw = selector_policy(
+        **{
+            side: {
+                "zoneId": FixtureApi.zone_id,
+                "trafficFilter": with_unknown_keys(traffic_filter),
+            }
+        }
+    )
+    policy = api.normalize_policy(raw)
+    assert policy[side]["traffic_filter"] == traffic_filter
+    assert "must-not-leak" not in json.dumps(policy)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(
+            {
+                "ipVersion": "IPV4",
+                "protocolFilter": {
+                    "type": "NAMED_PROTOCOL",
+                    "matchOpposite": False,
+                    "protocol": {"name": "TCP"},
+                },
+            },
+            id="named-protocol",
+        ),
+        pytest.param(
+            {
+                "ipVersion": "IPV4_AND_IPV6",
+                "protocolFilter": {"type": "PRESET", "preset": {"name": "TCP_UDP"}},
+            },
+            id="preset",
+        ),
+        pytest.param(
+            {
+                "ipVersion": "IPV4",
+                "protocolFilter": {
+                    "type": "PROTOCOL_NUMBER",
+                    "matchOpposite": True,
+                    "protocolNumber": 47,
+                },
+            },
+            id="protocol-number",
+        ),
+    ],
+)
+def test_policy_protocol_scope_keeps_names_and_protocol_numbers(
+    scope: dict[str, Any],
+) -> None:
+    policy = api.normalize_policy(
+        selector_policy(ipProtocolScope=with_unknown_keys(scope))
+    )
+    assert policy["ip_protocol_scope"] == scope
+    assert "must-not-leak" not in json.dumps(policy)
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        pytest.param(
+            {"mode": "EVERY_DAY", "timeFilter": SCHEDULE_TIME}, id="every-day"
+        ),
+        pytest.param(
+            {
+                "mode": "EVERY_WEEK",
+                "repeatOnDays": ["MONDAY"],
+                "timeFilter": SCHEDULE_TIME,
+            },
+            id="every-week",
+        ),
+        pytest.param(
+            {
+                "mode": "CUSTOM",
+                "repeatOnDays": ["SATURDAY", "SUNDAY"],
+                "startDate": "2030-01-01",
+                "stopDate": "2030-12-31",
+                "timeFilter": SCHEDULE_TIME,
+            },
+            id="custom",
+        ),
+        pytest.param(
+            {
+                "mode": "ONE_TIME_ONLY",
+                "date": "2030-06-15",
+                "timeFilter": SCHEDULE_TIME,
+            },
+            id="one-time-only",
+        ),
+    ],
+)
+def test_policy_schedule_keeps_days_dates_and_time_window(
+    schedule: dict[str, Any],
+) -> None:
+    policy = api.normalize_policy(selector_policy(schedule=with_unknown_keys(schedule)))
+    assert policy["schedule"] == schedule
+    assert "must-not-leak" not in json.dumps(policy)
+
+
+def test_policy_selector_keeps_the_typename_filter_key() -> None:
+    # The OpenAPI document does not publish this key's shape: prove only that it survives.
+    traffic_filter = {"type": "NETWORK", "typenameFilter": {"type": "NETWORK"}}
+    policy = api.normalize_policy(
+        selector_policy(
+            source={
+                "zoneId": FixtureApi.zone_id,
+                "trafficFilter": with_unknown_keys(traffic_filter),
+            }
+        )
+    )
+    assert policy["source"]["traffic_filter"] == traffic_filter
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_policy_reports_whether_matched_flows_are_reported(enabled: bool) -> None:
+    policy = api.normalize_policy(selector_policy(reportFlowEnabled=enabled))
+    assert policy["report_flow_enabled"] is enabled
+
+
+@pytest.mark.parametrize("value", [None, "yes", 1])
+def test_policy_omits_an_absent_or_invalid_flow_reporting_state(value: Any) -> None:
+    policy = api.normalize_policy(selector_policy(reportFlowEnabled=value))
+    assert "report_flow_enabled" not in policy
+    assert "report_flow_enabled" not in api.normalize_policy(selector_policy())
+
+
+class SelectorPoliciesApi(FixtureApi):
+    def get_all(self, path: str) -> api.PageResult:
+        if path.endswith("/firewall/policies"):
+            return api.PageResult(
+                [
+                    selector_policy(
+                        source={
+                            "zoneId": self.zone_id,
+                            "trafficFilter": with_unknown_keys(MAC_FILTER),
+                        },
+                        destination={
+                            "zoneId": self.zone_id,
+                            "trafficFilter": with_unknown_keys(LIST_PORT_FILTER),
+                        },
+                        ipProtocolScope=with_unknown_keys(
+                            {
+                                "ipVersion": "IPV4",
+                                "protocolFilter": {
+                                    "type": "NAMED_PROTOCOL",
+                                    "matchOpposite": False,
+                                    "protocol": {"name": "TCP"},
+                                },
+                            }
+                        ),
+                        schedule=with_unknown_keys(
+                            {
+                                "mode": "EVERY_WEEK",
+                                "repeatOnDays": ["MONDAY"],
+                                "timeFilter": SCHEDULE_TIME,
+                            }
+                        ),
+                        reportFlowEnabled=False,
+                    )
+                ],
+                1,
+                False,
+            )
+        return super().get_all(path)
+
+
+def test_firewall_policies_return_complete_nested_selectors() -> None:
+    result = api.build_firewall_policies(SelectorPoliciesApi(), None, None, None)
+    policy = result["sites"][0]["policies"][0]
+    assert policy["source"]["traffic_filter"] == MAC_FILTER
+    assert policy["destination"]["traffic_filter"] == LIST_PORT_FILTER
+    assert policy["ip_protocol_scope"] == {
+        "ipVersion": "IPV4",
+        "protocolFilter": {
+            "type": "NAMED_PROTOCOL",
+            "matchOpposite": False,
+            "protocol": {"name": "TCP"},
+        },
+    }
+    assert policy["schedule"] == {
+        "mode": "EVERY_WEEK",
+        "repeatOnDays": ["MONDAY"],
+        "timeFilter": SCHEDULE_TIME,
+    }
+    assert policy["report_flow_enabled"] is False
+    assert policy["traffic_matching_lists"] == [
+        {
+            "id": FixtureApi.list_id,
+            "name": "Web",
+            "type": "PORTS",
+            "items": [{"type": "PORT_NUMBER", "value": 443}],
+        }
+    ]
+    assert "must-not-leak" not in json.dumps(result)
