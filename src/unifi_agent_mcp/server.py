@@ -17,7 +17,15 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken, AuthProvider, TokenVerifier, require_scopes
 
 from .broker import BrokerClient
-from .firewall import CreateRule, EditRule, FirewallController, PolicyScope, Reason
+from .firewall import (
+    CreateRule,
+    EditRule,
+    FirewallController,
+    PolicyScope,
+    Proposal,
+    Reason,
+    RuleOrder,
+)
 from .network_api import (
     REQUEST_TIMEOUT_SECONDS,
     UniFiApiError,
@@ -28,6 +36,7 @@ from .network_api import (
     build_endpoint_trace,
     build_firewall_policies,
 )
+from .traffic_lists import TrafficListBody
 
 
 def register_inspection_tools(mcp: FastMCP, api: UniFiNetworkApi) -> None:
@@ -142,36 +151,97 @@ def register_firewall_tools(
                 "UNIFI_RULE_UNSUPPORTED: the policy or request is outside the supported rule profile"
             ) from None
 
-    def preview_create(site_id: UUID, rule: CreateRule, reason: str) -> dict[str, Any]:
-        return broker.submit(controller.create_preview(site_id, rule, reason))
-
-    def preview_change(
-        site_id: UUID, policy_id: UUID, reason: str, edit: EditRule | None
-    ) -> dict[str, Any]:
-        return broker.submit(
-            controller.change_preview(site_id, policy_id, reason, edit)
-        )
+    def submit_preview(preview: Callable[..., Proposal], *args: Any) -> dict[str, Any]:
+        return broker.submit(preview(*args))
 
     @tool
     def unifi_firewall_create_request(
         site_id: UUID, rule: CreateRule, reason: Reason
     ) -> dict[str, Any]:
         """Ask the operator to approve creation of a disabled firewall rule."""
-        return broker_call(preview_create, site_id, rule, reason)
+        return broker_call(
+            submit_preview, controller.create_preview, site_id, rule, reason
+        )
 
     @tool
     def unifi_firewall_update_request(
         site_id: UUID, policy_id: UUID, edit: EditRule, reason: Reason
     ) -> dict[str, Any]:
         """Ask for approval to edit an admitted user-defined firewall rule."""
-        return broker_call(preview_change, site_id, policy_id, reason, edit)
+        return broker_call(
+            submit_preview, controller.change_preview, site_id, policy_id, reason, edit
+        )
 
     @tool
     def unifi_firewall_delete_request(
         site_id: UUID, policy_id: UUID, reason: Reason
     ) -> dict[str, Any]:
         """Ask for approval to remove an admitted user-defined firewall rule."""
-        return broker_call(preview_change, site_id, policy_id, reason, None)
+        return broker_call(
+            submit_preview, controller.change_preview, site_id, policy_id, reason, None
+        )
+
+    @tool
+    def unifi_firewall_reorder_request(
+        site_id: UUID,
+        source_zone: UUID,
+        destination_zone: UUID,
+        order: RuleOrder,
+        reason: Reason,
+    ) -> dict[str, Any]:
+        """Ask for approval to set the order of the user-defined rules of a zone pair.
+
+        `order` lists every current user-defined policy of the zone pair in its
+        new position, before and after the system-defined policies.
+        """
+        return broker_call(
+            submit_preview,
+            controller.reorder_preview,
+            site_id,
+            source_zone,
+            destination_zone,
+            order,
+            reason,
+        )
+
+    @tool
+    def unifi_traffic_list_create_request(
+        site_id: UUID, traffic_list: TrafficListBody, reason: Reason
+    ) -> dict[str, Any]:
+        """Ask for approval to create a traffic matching list."""
+        return broker_call(
+            submit_preview,
+            controller.list_create_preview,
+            site_id,
+            traffic_list,
+            reason,
+        )
+
+    @tool
+    def unifi_traffic_list_update_request(
+        site_id: UUID, list_id: UUID, traffic_list: TrafficListBody, reason: Reason
+    ) -> dict[str, Any]:
+        """Ask for approval to replace the name and items of a traffic matching list.
+
+        The request is refused when a policy outside the approved scope uses the list.
+        """
+        return broker_call(
+            submit_preview,
+            controller.list_update_preview,
+            site_id,
+            list_id,
+            traffic_list,
+            reason,
+        )
+
+    @tool
+    def unifi_traffic_list_delete_request(
+        site_id: UUID, list_id: UUID, reason: Reason
+    ) -> dict[str, Any]:
+        """Ask for approval to delete a traffic matching list that no policy uses."""
+        return broker_call(
+            submit_preview, controller.list_delete_preview, site_id, list_id, reason
+        )
 
     @tool
     def unifi_firewall_request_status(request_id: UUID) -> dict[str, Any]:
@@ -197,7 +267,7 @@ def create_server(
     mcp = FastMCP(
         "unifi-agent-mcp",
         auth=auth,
-        instructions="Inspect UniFi Network and, when configured, request approval for firewall policy changes.",
+        instructions="Inspect UniFi Network and, when configured, request approval for firewall policy, policy ordering, and traffic matching list changes.",
     )
     register_inspection_tools(mcp, api)
     if approval is not None:

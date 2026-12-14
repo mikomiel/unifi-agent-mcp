@@ -12,11 +12,24 @@ import urllib.request
 from typing import Any
 from uuid import UUID
 
-from .firewall import Proposal
+from .firewall import PROPOSAL_ADAPTER, Proposal
 from .network_api import UniFiApiError, _RejectRedirect
 
 _PREFIX = "/v1/unifi/requests"
 _MAX_RESPONSE = 65_536
+# The broker refuses a larger proposal in its canonical form.
+MAX_PROPOSAL_BYTES = 32_768
+# What this executor can apply. The broker queues only the operations that an
+# executor advertises, and treats an executor without the header as `policy`.
+EXECUTOR_CAPABILITIES = "policy,reorder,traffic_list"
+_CAPABILITIES_HEADER = "X-UniFi-Executor-Capabilities"
+
+
+def canonical_json(value: object) -> bytes:
+    """Return the broker's canonical form, which a grant digests and the broker sizes."""
+    return json.dumps(
+        value, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False
+    ).encode()
 
 
 class BrokerClient:
@@ -67,14 +80,19 @@ class BrokerClient:
         return cls(os.environ.get("UNIFI_BROKER_URL", ""), opener)
 
     def _call(
-        self, method: str, path: str, body: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        executor: bool = False,
     ) -> dict[str, Any]:
         data = None if body is None else json.dumps(body, allow_nan=False).encode()
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if executor:
+            headers[_CAPABILITIES_HEADER] = EXECUTOR_CAPABILITIES
         request = urllib.request.Request(
-            self.url + path,
-            method=method,
-            data=data,
-            headers={"Accept": "application/json", "Content-Type": "application/json"},
+            self.url + path, method=method, data=data, headers=headers
         )
         try:
             with self.opener.open(request, timeout=10) as response:
@@ -82,7 +100,7 @@ class BrokerClient:
         except urllib.error.HTTPError as error:
             code = (
                 "UNIFI_BROKER_REFUSED"
-                if error.code in (400, 401, 403, 404, 409, 422)
+                if error.code in (400, 401, 403, 404, 409, 413, 422)
                 else "UNIFI_BROKER_UNAVAILABLE"
             )
             raise UniFiApiError(code, f"broker returned HTTP {error.code}") from None
@@ -107,7 +125,12 @@ class BrokerClient:
         return decoded
 
     def submit(self, proposal: Proposal) -> dict[str, Any]:
-        response = self._call("POST", _PREFIX, proposal.model_dump(mode="json"))
+        body = PROPOSAL_ADAPTER.dump_python(proposal, mode="json")
+        if len(canonical_json(body)) > MAX_PROPOSAL_BYTES:
+            raise UniFiApiError(
+                "UNIFI_INPUT_INVALID", "the proposal exceeds the broker's 32 KiB limit"
+            )
+        response = self._call("POST", _PREFIX, body)
         try:
             request_id = UUID(response["request_id"])
             approval = urllib.parse.urlsplit(response["approval_url"])
@@ -149,14 +172,15 @@ class BrokerClient:
             "status": response.get("status"),
             "execution_state": response.get("execution_state"),
             "result": {
-                key: result.get(key) for key in ("state", "code", "observed_policy_id")
+                key: result.get(key)
+                for key in ("state", "code", "observed_policy_id", "observed_list_id")
             }
             if result
             else None,
         }
 
     def work(self) -> tuple[list[UUID], list[UUID]]:
-        response = self._call("GET", "/v1/unifi/work")
+        response = self._call("GET", "/v1/unifi/work", executor=True)
         return self._ids(response.get("request_ids")), self._ids(
             response.get("recover_ids")
         )
@@ -175,16 +199,16 @@ class BrokerClient:
             ) from None
 
     def recovery(self, request_id: UUID) -> Proposal:
-        response = self._call("GET", f"{_PREFIX}/{request_id}/recovery")
+        response = self._call("GET", f"{_PREFIX}/{request_id}/recovery", executor=True)
         try:
-            return Proposal.model_validate(response["proposal"])
+            return PROPOSAL_ADAPTER.validate_python(response["proposal"])
         except (KeyError, ValueError):
             raise UniFiApiError(
                 "UNIFI_BROKER_INVALID", "broker returned an invalid recovery proposal"
             ) from None
 
     def claim(self, request_id: UUID) -> dict[str, Any]:
-        return self._call("POST", f"{_PREFIX}/{request_id}/claim")
+        return self._call("POST", f"{_PREFIX}/{request_id}/claim", executor=True)
 
     def report(self, request_id: UUID, result: dict[str, Any]) -> None:
         self._call("POST", f"{_PREFIX}/{request_id}/result", result)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import json
 import os
 import sys
 import time
@@ -17,8 +16,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .broker import BrokerClient
-from .firewall import FirewallController, PolicyScope, Proposal, read_back
+from .broker import BrokerClient, canonical_json
+from .firewall import (
+    PROPOSAL_ADAPTER,
+    FirewallController,
+    PolicyProposal,
+    PolicyScope,
+    Proposal,
+    ReorderProposal,
+    TrafficListProposal,
+    read_back,
+)
 from .network_api import (
     REQUEST_TIMEOUT_SECONDS,
     UniFiApiError,
@@ -37,12 +45,6 @@ class _Grant(BaseModel):
     expires_at: int
 
 
-def _canonical(value: object) -> bytes:
-    return json.dumps(
-        value, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False
-    ).encode()
-
-
 def verify_claim(
     response: dict[str, Any],
     request_id: UUID,
@@ -55,8 +57,8 @@ def verify_claim(
         sig = base64.b64decode(
             sig_text + b"=" * (-len(sig_text) % 4), altchars=b"-_", validate=True
         )
-        key.verify(sig, _canonical(response["grant"]))
-        digest = hashlib.sha256(_canonical(response["proposal"])).hexdigest()
+        key.verify(sig, canonical_json(response["grant"]))
+        digest = hashlib.sha256(canonical_json(response["proposal"])).hexdigest()
         if (
             grant.request_id != str(request_id)
             or grant.executor != identity
@@ -65,7 +67,7 @@ def verify_claim(
             or not 0 < grant.expires_at - grant.issued_at <= 90
         ):
             raise ValueError("grant binding mismatch")
-        return Proposal.model_validate(response["proposal"]), grant.expires_at
+        return PROPOSAL_ADAPTER.validate_python(response["proposal"]), grant.expires_at
     except (KeyError, TypeError, AttributeError, ValueError, InvalidSignature):
         raise UniFiApiError(
             "UNIFI_GRANT_REFUSED", "the execution authorization is invalid or stale"
@@ -73,13 +75,30 @@ def verify_claim(
 
 
 def _outcome(
-    state: str, code: str, observed: UUID | None = None
+    proposal: Proposal, state: str, code: str, observed: UUID | None = None
 ) -> dict[str, str | None]:
-    return {
-        "state": state,
-        "code": code,
-        "observed_policy_id": str(observed) if observed else None,
-    }
+    """Report a result with the one observed ID that the broker accepts for it.
+
+    A policy operation reports `observed_policy_id`, a list operation reports
+    `observed_list_id`, and a reorder reports no ID.
+    """
+    outcome: dict[str, str | None] = {"state": state, "code": code}
+    if isinstance(proposal, PolicyProposal):
+        outcome["observed_policy_id"] = str(observed) if observed else None
+    elif isinstance(proposal, TrafficListProposal):
+        outcome["observed_list_id"] = str(observed) if observed else None
+    return outcome
+
+
+def _target_id(proposal: Proposal) -> UUID | None:
+    """The ID of the policy or list that the proposal names, if it names one."""
+    if isinstance(proposal, ReorderProposal):
+        return None
+    return (
+        proposal.list_id
+        if isinstance(proposal, TrafficListProposal)
+        else proposal.policy_id
+    )
 
 
 def execute(
@@ -88,39 +107,40 @@ def execute(
     try:
         controller.recheck(proposal)
     except UniFiApiError as error:
-        return _outcome("refused", error.code)
+        return _outcome(proposal, "refused", error.code)
     except (ValueError, ValidationError):
-        return _outcome("refused", "UNIFI_RULE_UNSUPPORTED")
+        return _outcome(proposal, "refused", "UNIFI_RULE_UNSUPPORTED")
     if int(time.time()) >= expires_at:
-        return _outcome("refused", "UNIFI_GRANT_EXPIRED")
+        return _outcome(proposal, "refused", "UNIFI_GRANT_EXPIRED")
 
-    observed = proposal.policy_id
+    observed = _target_id(proposal)
     try:
         response = controller.send(proposal)
-        if proposal.operation == "create":
+        if proposal.operation in ("create", "traffic_list_create"):
             observed = UUID(response.get("id", ""))
-    except (UniFiApiError, AttributeError, ValueError):
+    except (UniFiApiError, AttributeError, TypeError, ValueError):
         # A failed response can follow an applied write. Verify state once.
         pass
     try:
         if read_back(controller, proposal, observed):
-            return _outcome("succeeded", "UNIFI_VERIFIED", observed)
+            return _outcome(proposal, "succeeded", "UNIFI_VERIFIED", observed)
     except (UniFiApiError, ValueError):
         pass
-    return _outcome("uncertain", "UNIFI_READBACK_UNVERIFIED", observed)
+    return _outcome(proposal, "uncertain", "UNIFI_READBACK_UNVERIFIED", observed)
 
 
 def reconcile(
     controller: FirewallController, proposal: Proposal
 ) -> dict[str, str | None]:
     """Resolve a consumed claim through controller reads alone."""
+    observed = _target_id(proposal)
     try:
-        controller.scope.check(proposal.target, proposal.policy_id)
-        if read_back(controller, proposal, proposal.policy_id):
-            return _outcome("succeeded", "UNIFI_VERIFIED", proposal.policy_id)
+        controller.scope.check_proposal(proposal)
+        if read_back(controller, proposal, observed):
+            return _outcome(proposal, "succeeded", "UNIFI_VERIFIED", observed)
     except (UniFiApiError, ValueError):
         pass
-    return _outcome("uncertain", "UNIFI_READBACK_UNVERIFIED", proposal.policy_id)
+    return _outcome(proposal, "uncertain", "UNIFI_READBACK_UNVERIFIED", observed)
 
 
 def run_ready(
