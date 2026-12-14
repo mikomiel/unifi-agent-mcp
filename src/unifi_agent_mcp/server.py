@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import os
@@ -103,12 +104,31 @@ class _ConfiguredTokens(TokenVerifier):
 
 
 def register_firewall_tools(
-    mcp: FastMCP, controller: FirewallController, broker: BrokerClient
+    mcp: FastMCP,
+    controller: FirewallController,
+    broker: BrokerClient,
+    *,
+    isolated_endpoint: bool = False,
 ) -> None:
-    """Add the scoped approval tools to an authenticated shared endpoint."""
-    if mcp.auth is None:
-        raise ValueError("firewall requests require an authenticated MCP")
-    scope = require_scopes(_FIREWALL_SCOPE)
+    """Add the approval tools to a server.
+
+    By default the server needs an MCP auth provider and each tool requires the
+    firewall request scope. With `isolated_endpoint`, the tools go on a server
+    that has no auth provider and carry no scope check: the deployer's
+    transport or network admission must restrict that endpoint to approved
+    requesters. An auth provider on the same server is refused, because it
+    would let inspection-only tokens reach the unscoped tools.
+    """
+    if isolated_endpoint:
+        if mcp.auth is not None:
+            raise ValueError(
+                "an isolated approval endpoint must not share an MCP auth provider"
+            )
+        tool = mcp.tool
+    else:
+        if mcp.auth is None:
+            raise ValueError("firewall requests require an authenticated MCP")
+        tool = functools.partial(mcp.tool, auth=require_scopes(_FIREWALL_SCOPE))
 
     def broker_call(
         operation: Callable[..., dict[str, Any]], *args: Any
@@ -132,28 +152,28 @@ def register_firewall_tools(
             controller.change_preview(site_id, policy_id, reason, edit)
         )
 
-    @mcp.tool(auth=scope)
+    @tool
     def unifi_firewall_create_request(
         site_id: UUID, rule: CreateRule, reason: Reason
     ) -> dict[str, Any]:
         """Ask the operator to approve creation of a disabled firewall rule."""
         return broker_call(preview_create, site_id, rule, reason)
 
-    @mcp.tool(auth=scope)
+    @tool
     def unifi_firewall_update_request(
         site_id: UUID, policy_id: UUID, edit: EditRule, reason: Reason
     ) -> dict[str, Any]:
         """Ask for approval to edit an admitted user-defined firewall rule."""
         return broker_call(preview_change, site_id, policy_id, reason, edit)
 
-    @mcp.tool(auth=scope)
+    @tool
     def unifi_firewall_delete_request(
         site_id: UUID, policy_id: UUID, reason: Reason
     ) -> dict[str, Any]:
         """Ask for approval to remove an admitted user-defined firewall rule."""
         return broker_call(preview_change, site_id, policy_id, reason, None)
 
-    @mcp.tool(auth=scope)
+    @tool
     def unifi_firewall_request_status(request_id: UUID) -> dict[str, Any]:
         """Read the broker approval and verified execution outcome."""
         return broker_call(broker.status, request_id)
@@ -164,8 +184,16 @@ def create_server(
     *,
     auth: AuthProvider | None = None,
     approval: tuple[FirewallController, BrokerClient] | None = None,
+    isolated_approval: bool = False,
 ) -> FastMCP:
-    """Build the read-only-by-default MCP."""
+    """Build the read-only-by-default MCP.
+
+    `isolated_approval` registers the approval tools without an auth provider,
+    for a dedicated endpoint whose transport or network admission already
+    restricts it to approved requesters. It requires `approval` and no `auth`.
+    """
+    if isolated_approval and approval is None:
+        raise ValueError("an isolated approval endpoint requires approval")
     mcp = FastMCP(
         "unifi-agent-mcp",
         auth=auth,
@@ -173,7 +201,7 @@ def create_server(
     )
     register_inspection_tools(mcp, api)
     if approval is not None:
-        register_firewall_tools(mcp, *approval)
+        register_firewall_tools(mcp, *approval, isolated_endpoint=isolated_approval)
     return mcp
 
 
