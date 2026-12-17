@@ -76,7 +76,7 @@ _RESPONSE_FIELDS = {"id", "index", "metadata"}
 # What the controller may report for an optional write field that the approved
 # body leaves out. Any other value for such a field was never approved.
 _CONTROLLER_DEFAULTS: dict[str, JsonValue] = {
-    "reportFlowEnabled": False,
+    "reportFlowEnabled": True,
     "description": "",
 }
 # A policy at this index is never an admitted user-defined policy.
@@ -860,7 +860,7 @@ def _is_unset(key: str, value: object) -> bool:
     if value is None:
         return True
     default = _CONTROLLER_DEFAULTS.get(key)
-    # Compare the type too, so that 0 does not stand for False.
+    # Compare the type too, so that 1 does not stand for True.
     return type(value) is type(default) and value == default
 
 

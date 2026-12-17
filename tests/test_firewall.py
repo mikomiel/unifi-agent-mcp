@@ -1456,7 +1456,7 @@ UNSET = {
     "nothing": {},
     "nulls": dict.fromkeys(OPTIONAL_FIELDS),
     "a description at its default": {"description": ""},
-    "flow reports at their default": {"reportFlowEnabled": False},
+    "flow reports at their default": {"reportFlowEnabled": True},
 }
 
 
@@ -1475,8 +1475,8 @@ def test_read_back_accepts_an_omitted_field_that_is_unset_or_at_its_default(
 # Values the approval never named: on an omitted field, or on a side it left bare.
 UNAPPROVED = {
     "a description": {"description": "Unapproved"},
-    "flow reports turned on": {"reportFlowEnabled": True},
-    "flow reports as a number": {"reportFlowEnabled": 0},
+    "flow reports turned off": {"reportFlowEnabled": False},
+    "flow reports as a number": {"reportFlowEnabled": 1},
     "connection states": {"connectionStateFilter": ["NEW"]},
     "an ipsec filter": {"ipsecFilter": "MATCH_ENCRYPTED"},
     "a schedule": {"schedule": EVERY_DAY},
@@ -1497,27 +1497,47 @@ def test_read_back_fails_on_a_value_the_approval_never_named(operation, reported
 @pytest.mark.parametrize("name", OPTIONAL_FIELDS)
 def test_read_back_fails_on_a_cleared_field_the_controller_kept(name):
     controller, api = fixture()
-    existing_rule(controller)
+    kept = False if name == "reportFlowEnabled" else FULL[name]
+    existing_rule(controller, **{name: kept})
     update = controller.change_preview(SITE, POLICY, "Clear", EditRule(clear=[name]))
     assert name not in update.after
-    api.rewrite = adding(**{name: FULL[name]})
+    api.rewrite = adding(**{name: kept})
     assert approved(controller, update) == UNVERIFIED
     assert [call[0] for call in api.calls] == WRITES["update"]
 
 
 @pytest.mark.parametrize(
-    ("name", "default"), [("description", ""), ("reportFlowEnabled", False)]
+    ("name", "default"), [("description", ""), ("reportFlowEnabled", True)]
 )
 def test_read_back_accepts_a_cleared_field_the_controller_resets_to_its_default(
     name, default
 ):
     controller, api = fixture()
-    existing_rule(controller)
+    initial = False if name == "reportFlowEnabled" else FULL[name]
+    existing_rule(controller, **{name: initial})
     update = controller.change_preview(SITE, POLICY, "Clear", EditRule(clear=[name]))
     assert name not in update.after
     api.rewrite = adding(**{name: default})
     assert approved(controller, update)["state"] == "succeeded"
     assert api.policy[name] == default
+
+
+@pytest.mark.parametrize("operation", list(WRITES))
+def test_read_back_rejects_default_true_when_flow_reports_were_disabled(operation):
+    controller, api = fixture()
+    if operation == "create":
+        change = controller.create_preview(
+            SITE, new_rule(reportFlowEnabled=False), "Create"
+        )
+    else:
+        existing_rule(controller, reportFlowEnabled=True)
+        change = controller.change_preview(
+            SITE, POLICY, "Disable flow reports", EditRule(reportFlowEnabled=False)
+        )
+    assert change.after["reportFlowEnabled"] is False
+    api.rewrite = adding(reportFlowEnabled=True)
+    assert approved(controller, change) == UNVERIFIED
+    assert [call[0] for call in api.calls] == WRITES[operation]
 
 
 @pytest.mark.parametrize("side", ["source", "destination"])

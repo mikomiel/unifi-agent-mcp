@@ -107,7 +107,9 @@ A create or an edit of a rule uses the Integration API field names:
 `ipProtocolScope`, `connectionStateFilter`, `ipsecFilter`, `schedule`,
 `loggingEnabled`, and `reportFlowEnabled`. A create always starts
 disabled. An edit replaces the fields it names, clears the fields it
-lists in `clear`, and keeps the rest. The rule profile is a closed subset
+lists in `clear`, and keeps the rest. When `reportFlowEnabled` is omitted
+or cleared, UniFi Network controllers that support flow reporting default
+it to `true`; set `reportFlowEnabled` to `false` to disable it. The rule profile is a closed subset
 of the API. The service refuses a selector outside it (domain, region,
 application, site-to-site tunnel, and ICMP type filters) and an edit of a
 rule that already holds one. An edit or a delete needs an unprotected
