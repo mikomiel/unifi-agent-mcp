@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.2.0...v0.2.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **firewall:** match controller true default for reportFlowEnabled ([#18](https://github.com/mikomiel/unifi-agent-mcp/issues/18)) ([d95e0ab](https://github.com/mikomiel/unifi-agent-mcp/commit/d95e0ab20b0ceaffe81ef9b9bb983c522cb3ac07))
+
 ## [0.2.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.1.1...v0.2.0) (2026-12-14)
 
 
