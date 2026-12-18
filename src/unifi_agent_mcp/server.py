@@ -9,13 +9,14 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken, AuthProvider, TokenVerifier, require_scopes
 
+from ._runtime import parse_bool_env, parse_int_env, read_secret_env
 from .broker import BrokerClient
 from .firewall import (
     CreateRule,
@@ -275,9 +276,65 @@ def create_server(
     return mcp
 
 
+_TRANSPORTS = ("stdio", "http", "sse", "streamable-http")
+_HTTP_TRANSPORTS = ("http", "sse", "streamable-http")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_BEARER_TOKEN_ENV_VARS = (
+    "UNIFI_MCP_READ_TOKEN",
+    "UNIFI_MCP_READ_TOKEN_FILE",
+    "UNIFI_MCP_REQUEST_TOKEN",
+    "UNIFI_MCP_REQUEST_TOKEN_FILE",
+)
+
+
+def _resolve_runtime(scope_path: str) -> tuple[bool, str, str, int]:
+    isolated = parse_bool_env("UNIFI_MCP_ISOLATED_APPROVAL", default=False)
+    allow_unauth = parse_bool_env("UNIFI_MCP_ALLOW_UNAUTHENTICATED", default=False)
+    host = os.environ.get("UNIFI_MCP_HOST", "").strip() or "127.0.0.1"
+    port = parse_int_env("UNIFI_MCP_PORT", default=8080, minimum=1, maximum=65535)
+    assert port is not None
+
+    if not scope_path:
+        if isolated:
+            raise ValueError("isolated approval requires UNIFI_FIREWALL_SCOPE_FILE")
+        transport = os.environ.get("UNIFI_MCP_TRANSPORT", "stdio").strip() or "stdio"
+        if transport not in _TRANSPORTS:
+            raise ValueError("invalid transport")
+        if transport != "stdio" and host not in _LOOPBACK_HOSTS and not allow_unauth:
+            raise ValueError("non-loopback bind requires explicit unauthenticated opt-in")
+        return False, transport, host, port
+
+    if isolated:
+        if any(os.environ.get(name, "").strip() for name in _BEARER_TOKEN_ENV_VARS):
+            raise ValueError("isolated approval must not configure MCP bearer tokens")
+        transport = (
+            os.environ.get("UNIFI_MCP_TRANSPORT", "streamable-http").strip()
+            or "streamable-http"
+        )
+        if transport not in _TRANSPORTS:
+            raise ValueError("invalid transport")
+        if host not in _LOOPBACK_HOSTS and transport != "stdio" and not allow_unauth:
+            raise ValueError(
+                "non-loopback isolated endpoint requires explicit unauthenticated opt-in"
+            )
+        return True, transport, host, port
+
+    transport = (
+        os.environ.get("UNIFI_MCP_TRANSPORT", "streamable-http").strip()
+        or "streamable-http"
+    )
+    if transport not in _HTTP_TRANSPORTS:
+        raise ValueError("authenticated approval mode requires an HTTP transport")
+    if host not in _LOOPBACK_HOSTS:
+        raise ValueError("bearer-token mode must bind loopback behind a TLS frontend")
+    return False, transport, host, port
+
+
 def main() -> int:
-    """Serve inspection over stdio or configured approval mode on local HTTP."""
+    """Serve inspection or approval mode over stdio or HTTP."""
     try:
+        scope_path = os.environ.get("UNIFI_FIREWALL_SCOPE_FILE", "").strip()
+        isolated, transport, host, port = _resolve_runtime(scope_path)
         certificate_path = os.environ.get("UNIFI_NETWORK_PINNED_CERT_FILE", "")
         certificate = (
             Path(certificate_path).read_text(encoding="utf-8")
@@ -290,27 +347,30 @@ def main() -> int:
             )
         config = api_config(
             os.environ.get("UNIFI_NETWORK_URL", ""),
-            os.environ.get("UNIFI_NETWORK_API_KEY", ""),
+            read_secret_env("UNIFI_NETWORK_API_KEY"),
             certificate,
             timeout_seconds=os.environ.get(
                 "UNIFI_NETWORK_TIMEOUT_SECONDS", str(REQUEST_TIMEOUT_SECONDS)
             ),
         )
         api = UniFiNetworkApi(config)
-        scope_path = os.environ.get("UNIFI_FIREWALL_SCOPE_FILE", "")
         if scope_path:
             scope = PolicyScope.model_validate_json(Path(scope_path).read_bytes())
-            auth = _ConfiguredTokens(
-                os.environ.get("UNIFI_MCP_READ_TOKEN", ""),
-                os.environ.get("UNIFI_MCP_REQUEST_TOKEN", ""),
+            auth = (
+                None
+                if isolated
+                else _ConfiguredTokens(
+                    read_secret_env("UNIFI_MCP_READ_TOKEN"),
+                    read_secret_env("UNIFI_MCP_REQUEST_TOKEN"),
+                )
             )
-            port = int(os.environ.get("UNIFI_MCP_PORT", "8080"))
-            if not 1 <= port <= 65535:
-                raise ValueError("invalid local port")
+            controller = FirewallController(api, scope)
+            broker = BrokerClient.from_env()
             mcp = create_server(
                 api,
                 auth=auth,
-                approval=(FirewallController(api, scope), BrokerClient.from_env()),
+                approval=(controller, broker),
+                isolated_approval=isolated,
             )
         else:
             mcp = create_server(api)
@@ -326,13 +386,15 @@ def main() -> int:
     except ValueError:
         print("UNIFI_MCP_CONFIG: invalid approval configuration", file=sys.stderr)
         return 2
-    if scope_path:
+    if transport == "stdio":
+        mcp.run()
+    elif transport == "sse":
+        mcp.run(transport="sse", host=host, port=port)
+    else:
         mcp.run(
-            transport="streamable-http",
-            host="127.0.0.1",
+            transport=cast(Literal["http", "streamable-http"], transport),
+            host=host,
             port=port,
             stateless_http=True,
         )
-    else:
-        mcp.run()
     return 0

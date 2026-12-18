@@ -1,0 +1,38 @@
+# Isolated UniFi firewall approval-request MCP endpoint.
+# Admission is enforced by an external host allowlist (see unifi-firewall-mcp.nft).
+[Unit]
+Description=UniFi firewall approval-request MCP endpoint
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=unifi-firewall-mcp
+Group=unifi-firewall-mcp
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=UNIFI_NETWORK_URL=https://controller.example.test/proxy/network/integration
+Environment=UNIFI_NETWORK_PINNED_CERT_FILE=/etc/unifi-agent-mcp/controller-cert.pem
+Environment=UNIFI_NETWORK_API_KEY_FILE=%d/unifi-api-key
+Environment=UNIFI_FIREWALL_SCOPE_FILE=/etc/unifi-agent-mcp/scope.json
+Environment=UNIFI_MCP_ISOLATED_APPROVAL=1
+Environment=UNIFI_MCP_ALLOW_UNAUTHENTICATED=1
+Environment=UNIFI_MCP_TRANSPORT=streamable-http
+Environment=UNIFI_MCP_HOST=0.0.0.0
+Environment=UNIFI_MCP_PORT=8958
+Environment=UNIFI_BROKER_URL=https://broker.example.test
+Environment=UNIFI_BROKER_CLIENT_CERT_FILE=/etc/unifi-agent-mcp/mcp-client.crt
+Environment=UNIFI_BROKER_CLIENT_KEY_FILE=/etc/unifi-agent-mcp/mcp-client.key
+Environment=UNIFI_BROKER_CA_FILE=/etc/unifi-agent-mcp/broker-ca.pem
+LoadCredential=unifi-api-key:/etc/unifi-agent-mcp/viewer.key
+ExecStart=/usr/local/bin/unifi-agent-mcp
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

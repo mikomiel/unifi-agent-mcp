@@ -11,14 +11,18 @@ The integration targets the UniFi Network Integration API. Find the API referenc
 Install the project with `uv sync --frozen`. Configure `UNIFI_NETWORK_URL` with
 the controller's HTTPS Integration API base, such as
 `https://controller.example.test/proxy/network/integration`. Provide the
-inspection key through `UNIFI_NETWORK_API_KEY` in the MCP launch environment.
+inspection key through `UNIFI_NETWORK_API_KEY` or `UNIFI_NETWORK_API_KEY_FILE`
+(never both) in the MCP launch environment.
 TLS uses the system trust store by default. Set `UNIFI_NETWORK_PINNED_CERT_FILE`
 to the verified controller leaf certificate for a self-signed deployment.
 Set `UNIFI_NETWORK_TIMEOUT_SECONDS` to a value from 1 to 60 seconds per
 controller call. The default is 10 seconds.
 
-Use `uv run unifi-agent-mcp` as the stdio MCP command. The default mode exposes
-configuration, active clients, firewall policy inspection, and endpoint tracing.
+Use `uv run unifi-agent-mcp` as the stdio MCP command (or set
+`UNIFI_MCP_TRANSPORT` to `streamable-http`, `http`, or `sse` on a loopback
+host, or on a wider host with `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`). The default
+mode exposes configuration, active clients, firewall policy inspection, and
+endpoint tracing.
 [Firewall management for the first release](https://github.com/mikomiel/unifi-agent-mcp/issues/3)
 
 ## Enable firewall requests
@@ -62,18 +66,22 @@ configured targets. The other fields are optional:
 ```
 
 Provide distinct, high-entropy `UNIFI_MCP_READ_TOKEN` and
-`UNIFI_MCP_REQUEST_TOKEN` values. The enabled MCP binds loopback on
-`UNIFI_MCP_PORT` (default 8080) and requires a TLS frontend for remote
+`UNIFI_MCP_REQUEST_TOKEN` values (or `UNIFI_MCP_READ_TOKEN_FILE` and
+`UNIFI_MCP_REQUEST_TOKEN_FILE`, never both). By default, the enabled MCP binds
+loopback on `UNIFI_MCP_PORT` (default 8080) over `streamable-http` (or `sse` /
+`http` via `UNIFI_MCP_TRANSPORT`) and requires a TLS frontend for remote
 clients. The request token can submit and inspect operator-approved
 requests on the shared MCP. The read token grants inspection.
 
-An embedding application can serve the approval tools on a dedicated
-endpoint instead: call `create_server(..., approval=..., isolated_approval=True)`
-without an `auth` provider. The tools then carry no scope check, so the
-deployer's transport or network admission must restrict that endpoint to
-approved requesters. Without the opt-in, an unauthenticated server refuses to
-register them. The `unifi-agent-mcp` command does not use this option and still
-requires both tokens.
+A dedicated endpoint can serve the approval tools without MCP bearer tokens by
+setting `UNIFI_MCP_ISOLATED_APPROVAL=1` on the `unifi-agent-mcp` CLI (or calling
+`create_server(..., approval=..., isolated_approval=True)` in Python). The
+CLI refuses `UNIFI_MCP_ISOLATED_APPROVAL=1` if any `UNIFI_MCP_*_TOKEN*`
+variable is set, or if `UNIFI_MCP_HOST` is non-loopback without an explicit
+`UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. The tools then carry no scope check, so
+the deployer's transport or host firewall admission must restrict that endpoint
+to approved requesters. See the [deployment guide](docs/deployment.md) and
+blank templates in [examples](docs/examples/).
 
 Configure `UNIFI_BROKER_URL`, `UNIFI_BROKER_CLIENT_CERT_FILE`,
 `UNIFI_BROKER_CLIENT_KEY_FILE`, and the optional `UNIFI_BROKER_CA_FILE`
@@ -157,9 +165,15 @@ Run `unifi-firewall-executor` with its own broker mTLS identity and
 controller credentials. Set `UNIFI_BROKER_EXECUTOR_IDENTITY` to the
 registered broker identity and `UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE`
 to the pinned OpenSSH Ed25519 public key. Give only this process
-`UNIFI_NETWORK_WRITE_KEY`. Supply the same controller URL, trust
-configuration, and firewall scope. Each invocation drains a bounded
-approved queue and records read-back or uncertainty for each claim.
+`UNIFI_NETWORK_WRITE_KEY` or `UNIFI_NETWORK_WRITE_KEY_FILE`. Supply the same
+controller URL, trust configuration, and firewall scope.
+
+By default, each invocation drains the bounded approved queue once and exits.
+Set `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` to an integer from `1` to `60`
+to run as a continuous polling daemon with `systemd` `sd_notify` readiness
+(`READY=1`), per-pass watchdog heartbeats (`WATCHDOG=1`), and clean shutdown
+(`STOPPING=1`) on `SIGTERM`/`SIGINT`. See [the deployment guide](docs/deployment.md)
+and [systemd unit examples](docs/examples/).
 
 The executor needs privilege-broker 0.4.0 or later. It sends the header
 `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list` on each work,
