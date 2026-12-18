@@ -1,0 +1,22 @@
+{
+  "requesters": {
+    "unifi-firewall-mcp": [
+      "198.51.100.10"
+    ]
+  },
+  "executor": "unifi-firewall-executor",
+  "executor_sources": [
+    "198.51.100.10"
+  ],
+  "targets": [
+    {
+      "site_id": "a1000000-0000-4000-8000-000000000001",
+      "source_zone": "a1000000-0000-4000-8000-000000000002",
+      "destination_zone": "a1000000-0000-4000-8000-000000000003"
+    }
+  ],
+  "allow_reorder": true,
+  "traffic_list_sites": [
+    "a1000000-0000-4000-8000-000000000001"
+  ]
+}

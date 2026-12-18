@@ -5,17 +5,21 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import signal
 import sys
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ._runtime import read_secret_env, sd_notify
 from .broker import BrokerClient, canonical_json
 from .firewall import (
     PROPOSAL_ADAPTER,
@@ -170,12 +174,78 @@ def run_ready(
     return int(errors != 0)
 
 
+def parse_interval(raw: str | None) -> int | None:
+    """Parse an optional poll interval (1..60 seconds); None selects one-shot mode."""
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not (text.isascii() and text.isdigit() and 1 <= int(text) <= 60):
+        raise ValueError("poll interval must be an integer from 1 to 60 seconds")
+    return int(text)
+
+
+def serve(
+    broker: BrokerClient,
+    controller: FirewallController,
+    identity: str,
+    key: Ed25519PublicKey,
+    *,
+    interval: int,
+    iterations: int | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    notify: Callable[[str], object] = sd_notify,
+    stop_event: threading.Event | None = None,
+) -> None:
+    """Drain the broker's approved queue every `interval` seconds with systemd notifications."""
+    if isinstance(interval, bool) or not isinstance(interval, int) or not 1 <= interval <= 60:
+        raise ValueError("poll interval must be an integer from 1 to 60 seconds")
+    notify("READY=1")
+    passes = 0
+    while iterations is None or passes < iterations:
+        if stop_event is not None and stop_event.is_set():
+            break
+        passes += 1
+        try:
+            run_ready(broker, controller, identity, key)
+        except UniFiApiError as error:
+            print(error.code, file=sys.stderr)
+        notify("WATCHDOG=1")
+        if stop_event is not None:
+            if stop_event.wait(interval):
+                break
+        else:
+            sleep(interval)
+    notify("STOPPING=1")
+
+
+def _install_stop_handlers(stop_event: threading.Event) -> dict[int, Any]:
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    previous: dict[int, Any] = {}
+
+    def _handle(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        previous[sig] = signal.getsignal(sig)
+        signal.signal(sig, _handle)
+    return previous
+
+
+def _restore_signal_handlers(previous: dict[int, Any]) -> None:
+    for sig, handler in previous.items():
+        signal.signal(sig, handler)
+
+
 def main() -> int:
-    """Process the currently approved broker queue once."""
+    """Process the approved broker queue once, or poll repeatedly in daemon mode."""
     try:
         identity = os.environ["UNIFI_BROKER_EXECUTOR_IDENTITY"].strip()
         if not identity:
             raise ValueError("executor identity is required")
+        interval = parse_interval(
+            os.environ.get("UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS")
+        )
         key = load_ssh_public_key(
             Path(os.environ["UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE"]).read_bytes()
         )
@@ -184,6 +254,7 @@ def main() -> int:
         scope = PolicyScope.model_validate_json(
             Path(os.environ["UNIFI_FIREWALL_SCOPE_FILE"]).read_bytes()
         )
+        broker = BrokerClient.from_env()
         certificate_path = os.environ.get("UNIFI_NETWORK_PINNED_CERT_FILE", "")
         certificate = (
             Path(certificate_path).read_text(encoding="utf-8")
@@ -192,18 +263,37 @@ def main() -> int:
         )
         if certificate_path and not certificate.strip():
             raise ValueError("controller certificate file is empty")
+        write_key = read_secret_env("UNIFI_NETWORK_WRITE_KEY", required=True)
         config = api_config(
             os.environ["UNIFI_NETWORK_URL"],
-            os.environ["UNIFI_NETWORK_WRITE_KEY"],
+            write_key,
             certificate,
             timeout_seconds=os.environ.get(
                 "UNIFI_NETWORK_TIMEOUT_SECONDS", str(REQUEST_TIMEOUT_SECONDS)
             ),
         )
         controller = FirewallController(UniFiNetworkApi(config), scope)
-        return run_ready(BrokerClient.from_env(), controller, identity, key)
     except UniFiApiError as error:
         print(error.code, file=sys.stderr)
-    except (KeyError, OSError, TypeError, ValueError):
+        return 2
+    except (KeyError, OSError, UnicodeError, TypeError, ValueError, UnsupportedAlgorithm):
         print("UNIFI_EXECUTOR_CONFIG: invalid executor configuration", file=sys.stderr)
-    return 2
+        return 2
+
+    if interval is None:
+        return run_ready(broker, controller, identity, key)
+
+    stop_event = threading.Event()
+    previous_handlers = _install_stop_handlers(stop_event)
+    try:
+        serve(
+            broker,
+            controller,
+            identity,
+            key,
+            interval=interval,
+            stop_event=stop_event,
+        )
+    finally:
+        _restore_signal_handlers(previous_handlers)
+    return 0
