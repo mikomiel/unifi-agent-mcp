@@ -55,8 +55,8 @@ def test_example_systemd_units_declare_expected_service_types() -> None:
     executor_unit = (EXAMPLES_DIR / "unifi-firewall-executor.service").read_text(
         encoding="utf-8"
     )
-    assert "Type=exec\n" in mcp_unit
-    assert "Type=notify\n" not in mcp_unit
+    assert "Type=notify\n" in mcp_unit
+    assert "WatchdogSec=" in mcp_unit
     assert "UNIFI_MCP_ISOLATED_APPROVAL=1\n" in mcp_unit
 
     assert "Type=notify\n" in executor_unit

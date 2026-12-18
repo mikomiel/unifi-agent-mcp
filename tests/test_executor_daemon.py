@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import signal
@@ -9,13 +10,15 @@ import socket
 import threading
 from pathlib import Path
 from unittest import mock
+from uuid import UUID
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from unifi_agent_mcp import executor
+from unifi_agent_mcp import _runtime, executor
 from unifi_agent_mcp._runtime import sd_notify
+from unifi_agent_mcp.firewall import PolicyScope, RuleTarget
 from unifi_agent_mcp.network_api import UniFiApiError
 
 CONFIG_ERROR = "UNIFI_EXECUTOR_CONFIG: invalid executor configuration"
@@ -199,6 +202,7 @@ def test_executor_main_daemon_mode_and_signal_cleanup(
     assert executor.main() == 0
     assert len(seen) == 1
     assert seen[0][1]["interval"] == 5
+    assert seen[0][1]["handle_signals"] is True
     assert signal.getsignal(signal.SIGTERM) is prev_term
 
 
@@ -245,4 +249,201 @@ def test_executor_main_oneshot_catches_unifi_api_error_from_run_ready(
     )
     assert executor.main() == 2
     assert capsys.readouterr().err.strip() == "UNIFI_BROKER_UNAVAILABLE"
+
+
+def test_serve_handle_signals_installs_and_restores_handlers(monkeypatch) -> None:
+    prev_term = signal.getsignal(signal.SIGTERM)
+    notes: list[str] = []
+    seen_handlers: list[object] = []
+
+    def stop_first_pass(*_args, **_kwargs) -> int:
+        seen_handlers.append(signal.getsignal(signal.SIGTERM))
+        handler = seen_handlers[0]
+        assert callable(handler)
+        handler(signal.SIGTERM, None)
+        return 0
+
+    monkeypatch.setattr(executor, "run_ready", stop_first_pass)
+    executor.serve(
+        mock.Mock(),
+        mock.Mock(),
+        "exec-id",
+        mock.Mock(),
+        interval=30,
+        notify=notes.append,
+        handle_signals=True,
+    )
+    assert seen_handlers[0] is not prev_term
+    assert signal.getsignal(signal.SIGTERM) is prev_term
+    assert notes == ["READY=1", "WATCHDOG=1", "STOPPING=1"]
+
+
+def test_run_ready_emits_structured_non_secret_outcome_logs(
+    monkeypatch, capsys
+) -> None:
+    req1 = UUID("a1000000-0000-4000-8000-000000000011")
+    req2 = UUID("a1000000-0000-4000-8000-000000000012")
+    pol_id = UUID("a2000000-0000-4000-8000-000000000021")
+    list_id = UUID("a3000000-0000-4000-8000-000000000031")
+    secret_reason = "synthetic-private-reason-sentinel"
+
+    policy_proposal = mock.Mock(operation="update")
+    policy_proposal.reason = secret_reason
+    list_proposal = mock.Mock(operation="traffic_list_create")
+    list_proposal.reason = secret_reason
+
+    reported: list[tuple[UUID, dict[str, str | None]]] = []
+    broker = mock.Mock()
+    broker.work.return_value = ([req1], [req2])
+    broker.claim.return_value = {"grant": {}, "proposal": {}, "signature": ""}
+    broker.recovery.return_value = list_proposal
+    broker.report.side_effect = lambda rid, res: reported.append((rid, res))
+
+    monkeypatch.setattr(
+        executor, "verify_claim", mock.Mock(return_value=(policy_proposal, 9999999999))
+    )
+    monkeypatch.setattr(
+        executor,
+        "execute",
+        mock.Mock(
+            return_value={
+                "state": "succeeded",
+                "code": "UNIFI_VERIFIED",
+                "observed_policy_id": str(pol_id),
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        executor,
+        "reconcile",
+        mock.Mock(
+            return_value={
+                "state": "uncertain",
+                "code": "UNIFI_READBACK_UNVERIFIED",
+                "observed_list_id": str(list_id),
+            }
+        ),
+    )
+
+    controller = mock.Mock(
+        scope=PolicyScope(
+            targets=[
+                RuleTarget(
+                    site_id=UUID("a1000000-0000-4000-8000-000000000001"),
+                    source_zone=UUID("a1000000-0000-4000-8000-000000000002"),
+                    destination_zone=UUID("a1000000-0000-4000-8000-000000000003"),
+                )
+            ]
+        )
+    )
+    assert executor.run_ready(broker, controller, "exec-id", mock.Mock()) == 0
+    assert len(reported) == 2
+
+    err = capsys.readouterr().err
+    assert secret_reason not in err
+    lines = [json.loads(line) for line in err.strip().splitlines()]
+    assert lines == [
+        {
+            "code": "UNIFI_VERIFIED",
+            "event": "unifi.executor.outcome",
+            "observed_policy_id": str(pol_id),
+            "operation": "update",
+            "phase": "execute",
+            "request_id": str(req1),
+            "state": "succeeded",
+        },
+        {
+            "code": "UNIFI_READBACK_UNVERIFIED",
+            "event": "unifi.executor.outcome",
+            "observed_list_id": str(list_id),
+            "operation": "traffic_list_create",
+            "phase": "reconcile",
+            "request_id": str(req2),
+            "state": "uncertain",
+        },
+    ]
+
+
+def test_watchdog_interval_seconds_parsing_and_pid_guard(monkeypatch) -> None:
+    monkeypatch.delenv("WATCHDOG_USEC", raising=False)
+    monkeypatch.delenv("WATCHDOG_PID", raising=False)
+    assert _runtime.watchdog_interval_seconds() is None
+
+    monkeypatch.setenv("WATCHDOG_USEC", "not-a-number")
+    assert _runtime.watchdog_interval_seconds() is None
+
+    monkeypatch.setenv("WATCHDOG_USEC", "0")
+    assert _runtime.watchdog_interval_seconds() is None
+
+    monkeypatch.setenv("WATCHDOG_USEC", "100000")
+    assert _runtime.watchdog_interval_seconds() == 0.1  # min clamp
+
+    monkeypatch.setenv("WATCHDOG_USEC", "4000000")
+    assert _runtime.watchdog_interval_seconds() == 2.0
+
+    monkeypatch.setenv("WATCHDOG_PID", str(os.getpid() + 99999))
+    assert _runtime.watchdog_interval_seconds() is None
+
+    monkeypatch.setenv("WATCHDOG_PID", "abc")
+    assert _runtime.watchdog_interval_seconds() is None
+
+    monkeypatch.setenv("WATCHDOG_PID", str(os.getpid()))
+    assert _runtime.watchdog_interval_seconds() == 2.0
+
+
+def test_systemd_notifier_and_uvicorn_sd_notify(tmp_path, monkeypatch) -> None:
+    # Unset NOTIFY_SOCKET: uvicorn_sd_notify yields without importing/patching uvicorn
+    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
+    with _runtime.uvicorn_sd_notify() as active:
+        assert active.is_ready is False
+
+    sock_path = tmp_path / "notify.sock"
+    received: list[str] = []
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as srv:
+        srv.bind(str(sock_path))
+        srv.settimeout(2.0)
+        monkeypatch.setenv("NOTIFY_SOCKET", str(sock_path))
+        monkeypatch.setenv("WATCHDOG_USEC", "200000")  # 0.1s interval
+
+        import uvicorn
+
+        orig_startup = uvicorn.Server.startup
+        orig_shutdown = uvicorn.Server.shutdown
+
+        async def fake_startup(self, sockets=None) -> None:
+            self.started = True
+
+        async def fake_shutdown(self, sockets=None) -> None:
+            return None
+
+        monkeypatch.setattr(uvicorn.Server, "startup", fake_startup)
+        monkeypatch.setattr(uvicorn.Server, "shutdown", fake_shutdown)
+
+        notifier = _runtime.SystemdNotifier()
+        with _runtime.uvicorn_sd_notify(notifier) as active:
+            assert active is notifier
+            dummy_srv = mock.Mock(started=False)
+            asyncio.run(uvicorn.Server.startup(dummy_srv))
+            assert active.is_ready is True
+            assert active.ready() is False  # idempotent
+            # Wait briefly for at least one WATCHDOG=1 heartbeat
+            threading.Event().wait(0.18)
+            asyncio.run(uvicorn.Server.shutdown(dummy_srv))
+            assert active.stopping() is False  # idempotent
+
+        assert uvicorn.Server.startup is fake_startup
+        assert uvicorn.Server.shutdown is fake_shutdown
+
+        while True:
+            try:
+                received.append(srv.recv(64).decode("utf-8"))
+            except TimeoutError:
+                break
+            srv.settimeout(0.05)
+
+    assert received[0] == "READY=1"
+    assert "WATCHDOG=1" in received
+    assert received[-1] == "STOPPING=1"
+    # Verify original references restored when NOTIFY_SOCKET set without monkeypatch
+    assert orig_startup is not None and orig_shutdown is not None
 

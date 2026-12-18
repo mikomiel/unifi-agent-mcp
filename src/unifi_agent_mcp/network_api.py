@@ -184,7 +184,9 @@ class UniFiNetworkApi:
             reported_total = payload.get("totalCount")
             total = (
                 reported_total
-                if isinstance(reported_total, int) and reported_total >= 0
+                if isinstance(reported_total, int)
+                and not isinstance(reported_total, bool)
+                and reported_total >= 0
                 else len(items)
             )
             if not page or len(items) >= total:
@@ -225,10 +227,13 @@ def api_config(
         raise UniFiApiError(
             "UNIFI_API_NOT_CONFIGURED", "controller inspection key is required"
         )
-    try:
-        timeout = int(timeout_seconds)
-    except ValueError:
+    if isinstance(timeout_seconds, bool):
         timeout = 0
+    else:
+        try:
+            timeout = int(timeout_seconds)
+        except ValueError:
+            timeout = 0
     if not 1 <= timeout <= 60:
         raise UniFiApiError(
             "UNIFI_API_NOT_CONFIGURED", "controller timeout must be 1 to 60 seconds"
@@ -673,42 +678,64 @@ def build_config_map(api: UniFiNetworkApi) -> dict[str, Any]:
     return result
 
 
+def _parse_ip(
+    value: Any,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not isinstance(value, str) or "%" in value:
+        return None
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError:
+        return None
+
+
+def _parse_network(
+    value: Any,
+) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    if not isinstance(value, str) or "%" in value:
+        return None
+    try:
+        return ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return None
+
+
 def _attach_network(
     client: dict[str, Any],
     networks: list[dict[str, Any]],
     zones: dict[str, dict[str, Any]],
 ) -> None:
-    address = client.get("ip_address")
-    if not isinstance(address, str):
+    ip = _parse_ip(client.get("ip_address"))
+    if ip is None:
         return
-    try:
-        ip = ipaddress.ip_address(address)
-    except ValueError:
-        return
+    best_prefix = -1
+    best_network: dict[str, Any] | None = None
     for network in networks:
         candidates = [
             network.get("ipv4_subnet"),
             *network.get("additional_ipv4_subnets", []),
         ]
         for candidate in candidates:
-            if not isinstance(candidate, str):
-                continue
-            try:
-                matched = ip in ipaddress.ip_network(candidate, strict=False)
-            except ValueError:
-                continue
-            if matched:
-                client["network"] = {
-                    "id": network.get("id"),
-                    "name": network.get("name"),
-                    "vlan_id": network.get("vlan_id"),
-                    "match": "inferred_by_ip_subnet",
-                }
-                zone_id = network.get("zone_id")
-                if isinstance(zone_id, str):
-                    zone = zones.get(zone_id, {})
-                    client["zone"] = {"id": zone_id, "name": zone.get("name")}
-                return
+            parsed = _parse_network(candidate)
+            if (
+                parsed is not None
+                and ip.version == parsed.version
+                and ip in parsed
+                and parsed.prefixlen > best_prefix
+            ):
+                best_prefix = parsed.prefixlen
+                best_network = network
+    if best_network is not None:
+        client["network"] = {
+            "id": best_network.get("id"),
+            "name": best_network.get("name"),
+            "vlan_id": best_network.get("vlan_id"),
+            "match": "inferred_by_ip_subnet",
+        }
+        zone_id = best_network.get("zone_id")
+        if isinstance(zone_id, str):
+            zone = zones.get(zone_id, {})
+            client["zone"] = {"id": zone_id, "name": zone.get("name")}
 
 
 def _client_sites(
@@ -832,13 +859,22 @@ def _resolve_policy(
         zone_id = side.get("zone_id")
         if isinstance(zone_id, str):
             side["zone"] = zones.get(zone_id, {"id": zone_id, "missing": True})
+    lists_by_id = {
+        key.lower(): value for key, value in lists.items() if isinstance(key, str)
+    }
     references: list[dict[str, Any]] = []
+    seen: set[str] = set()
 
     def walk(value: Any) -> None:
         if isinstance(value, dict):
             for key, child in value.items():
                 if key == "trafficMatchingListId" and isinstance(child, str):
-                    references.append(lists.get(child, {"id": child, "missing": True}))
+                    list_key = child.lower()
+                    if list_key not in seen:
+                        seen.add(list_key)
+                        references.append(
+                            lists_by_id.get(list_key, {"id": child, "missing": True})
+                        )
                 else:
                     walk(child)
         elif isinstance(value, list):
@@ -848,6 +884,49 @@ def _resolve_policy(
     walk(policy)
     if references:
         policy["traffic_matching_lists"] = references
+
+
+def _optional_policy_ordering(
+    api: UniFiNetworkApi,
+    site_id: str,
+    source_zone_id: str,
+    destination_zone_id: str,
+    unavailable: set[str],
+) -> tuple[dict[str, list[str]] | None, bool]:
+    try:
+        payload = api.get(
+            _path(site_id, "firewall/policies/ordering"),
+            {
+                "sourceFirewallZoneId": source_zone_id,
+                "destinationFirewallZoneId": destination_zone_id,
+            },
+        )
+    except UniFiApiError as error:
+        if error.code != "UNIFI_API_UNSUPPORTED":
+            raise
+        unavailable.add("firewall_policy_ordering")
+        return None, False
+    raw = payload.get("orderedFirewallPolicyIds")
+    if not isinstance(raw, dict):
+        unavailable.add("firewall_policy_ordering")
+        return None, False
+    before_raw = raw.get("beforeSystemDefined")
+    after_raw = raw.get("afterSystemDefined")
+    if not isinstance(before_raw, list) or not isinstance(after_raw, list):
+        unavailable.add("firewall_policy_ordering")
+        return None, False
+    before = [item for item in before_raw if isinstance(item, str)]
+    after = [item for item in after_raw if isinstance(item, str)]
+    truncated = (
+        len(before) > MAX_ITEMS_PER_FAMILY or len(after) > MAX_ITEMS_PER_FAMILY
+    )
+    return (
+        {
+            "beforeSystemDefined": before[:MAX_ITEMS_PER_FAMILY],
+            "afterSystemDefined": after[:MAX_ITEMS_PER_FAMILY],
+        },
+        truncated,
+    )
 
 
 def build_firewall_policies(
@@ -875,6 +954,12 @@ def build_firewall_policies(
             "traffic_matching_lists",
             unavailable,
         )
+        ordering: dict[str, list[str]] | None = None
+        ordering_truncated = False
+        if source_zone_id and destination_zone_id:
+            ordering, ordering_truncated = _optional_policy_ordering(
+                api, site_id, source_zone_id, destination_zone_id, unavailable
+            )
         zones = {
             item.get("id"): item
             for item in (normalize_zone(raw) for raw in zones_page.items)
@@ -903,6 +988,8 @@ def build_firewall_policies(
         policies.sort(key=lambda item: (item.get("index", 2**31), item.get("name", "")))
         site["zones"] = list(zones.values())
         site["traffic_matching_lists"] = list(lists.values())
+        if ordering is not None:
+            site["ordering"] = ordering
         site["policies"] = policies
         site["totals"] = {
             "policies": policies_page.total,
@@ -914,6 +1001,7 @@ def build_firewall_policies(
             or policies_page.truncated
             or zones_page.truncated
             or lists_page.truncated
+            or ordering_truncated
             or any(policy.get("truncated") for policy in policies)
             or any(matching_list.get("truncated") for matching_list in lists.values())
         )
@@ -984,6 +1072,7 @@ def _policies_referencing_client(
         for key in ("mac_address", "ip_address")
         if client.get(key)
     }
+    client_ip = _parse_ip(client.get("ip_address"))
     network_id = client.get("network", {}).get("id")
     if network_id:
         values.add(str(network_id).casefold())
@@ -999,10 +1088,11 @@ def _policies_referencing_client(
                 side.get("zone_id") == client_zone_id for side in sides
             )
             selector_match = any(
-                _selector_matches(side.get("traffic_filter"), values) for side in sides
+                _selector_matches(side.get("traffic_filter"), values, client_ip)
+                for side in sides
             )
             list_match = any(
-                _selector_matches(matching_list.get("items"), values)
+                _selector_matches(matching_list.get("items"), values, client_ip)
                 for matching_list in policy.get("traffic_matching_lists", [])
             )
             if zone_match or selector_match or list_match:
@@ -1017,9 +1107,41 @@ def _policies_referencing_client(
     return references
 
 
-def _selector_matches(value: Any, targets: set[str]) -> bool:
+def _selector_matches(
+    value: Any,
+    targets: set[str],
+    client_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None,
+) -> bool:
     if isinstance(value, dict):
-        return any(_selector_matches(child, targets) for child in value.values())
+        if client_ip is not None:
+            kind = value.get("type")
+            if kind == "IP_ADDRESS" and _parse_ip(value.get("value")) == client_ip:
+                return True
+            if kind == "SUBNET":
+                net = _parse_network(value.get("value"))
+                if (
+                    net is not None
+                    and client_ip.version == net.version
+                    and client_ip in net
+                ):
+                    return True
+            if kind == "IP_ADDRESS_RANGE":
+                start = _parse_ip(value.get("start"))
+                stop = _parse_ip(value.get("stop"))
+                if (
+                    start is not None
+                    and stop is not None
+                    and start.version == stop.version == client_ip.version
+                    and start <= client_ip <= stop
+                ):
+                    return True
+        return any(
+            _selector_matches(child, targets, client_ip) for child in value.values()
+        )
     if isinstance(value, list):
-        return any(_selector_matches(child, targets) for child in value)
-    return isinstance(value, str) and value.casefold() in targets
+        return any(_selector_matches(child, targets, client_ip) for child in value)
+    if not isinstance(value, str):
+        return False
+    if value.casefold() in targets:
+        return True
+    return client_ip is not None and _parse_ip(value) == client_ip
