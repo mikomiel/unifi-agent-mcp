@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.2.1...v0.3.0) (2026-12-18)
+
+
+### Features
+
+* add executor daemon mode, isolated-approval CLI, file secrets, and deployment examples ([#22](https://github.com/mikomiel/unifi-agent-mcp/issues/22)) ([44f4c75](https://github.com/mikomiel/unifi-agent-mcp/commit/44f4c75c7c997dbff27d86d5a74752e1e02f32c2))
+
 ## [0.2.1](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.2.0...v0.2.1) (2026-12-17)
 
 
