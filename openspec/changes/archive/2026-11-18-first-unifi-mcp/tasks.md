@@ -11,4 +11,4 @@
 ## 3. First artifact
 
 - [x] 3.1 Build and install the wheel in a clean environment and test both MCP modes.
-- [ ] 3.2 Obtain authorization for the exact release. Publish the wheel and digest through GitHub. [Issue #4](https://github.com/mikomiel/unifi-agent-mcp/issues/4)
+- [x] 3.2 Obtain authorization for the exact release. Publish the wheel and digest through GitHub. [Issue #4](https://github.com/mikomiel/unifi-agent-mcp/issues/4) (Archived: released via PR #6 `v0.1.0` and PR #8 `v0.1.1` tag; the unpublished `v0.1.1` draft release was removed and superseded by `v0.2.0` PR #16.)
