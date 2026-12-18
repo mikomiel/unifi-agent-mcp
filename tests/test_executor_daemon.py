@@ -346,6 +346,7 @@ def test_run_ready_emits_structured_non_secret_outcome_logs(
         {
             "code": "UNIFI_VERIFIED",
             "event": "unifi.executor.outcome",
+            "level": "info",
             "observed_policy_id": str(pol_id),
             "operation": "update",
             "phase": "execute",
@@ -355,6 +356,7 @@ def test_run_ready_emits_structured_non_secret_outcome_logs(
         {
             "code": "UNIFI_READBACK_UNVERIFIED",
             "event": "unifi.executor.outcome",
+            "level": "error",
             "observed_list_id": str(list_id),
             "operation": "traffic_list_create",
             "phase": "reconcile",
@@ -362,6 +364,39 @@ def test_run_ready_emits_structured_non_secret_outcome_logs(
             "state": "uncertain",
         },
     ]
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_level"),
+    [
+        ("succeeded", "info"),
+        ("refused", "warning"),
+        ("failed", "error"),
+        ("uncertain", "error"),
+        ("", "error"),
+    ],
+)
+def test_emit_outcome_maps_state_to_log_level(
+    capsys, state: str, expected_level: str
+) -> None:
+    req = UUID("a1000000-0000-4000-8000-000000000099")
+    proposal = mock.Mock(operation="update")
+    executor._emit_outcome(
+        "execute",
+        req,
+        proposal,
+        {"state": state, "code": "UNIFI_TARGET_REFUSED"},
+    )
+    record = json.loads(capsys.readouterr().err.strip())
+    assert record == {
+        "code": "UNIFI_TARGET_REFUSED",
+        "event": "unifi.executor.outcome",
+        "level": expected_level,
+        "operation": "update",
+        "phase": "execute",
+        "request_id": str(req),
+        "state": state,
+    }
 
 
 def test_watchdog_interval_seconds_parsing_and_pid_guard(monkeypatch) -> None:

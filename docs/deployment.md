@@ -121,7 +121,7 @@ sudo systemctl status unifi-firewall-mcp.service unifi-firewall-executor.service
 
 Notes on unit types:
 
-- `unifi-firewall-executor.service` runs in daemon mode (`UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=5`) with `Type=notify` and `WatchdogSec=900s`. It emits `READY=1` after configuration validation, `WATCHDOG=1` after each queue drain pass, `STOPPING=1` on `SIGTERM`/`SIGINT`, and one non-secret single-line JSON outcome record (`unifi.executor.outcome`) on `stderr` for each executed or reconciled request.
+- `unifi-firewall-executor.service` runs in daemon mode (`UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=5`) with `Type=notify` and `WatchdogSec=900s`. It emits `READY=1` after configuration validation, `WATCHDOG=1` after each queue drain pass, `STOPPING=1` on `SIGTERM`/`SIGINT`, and one non-secret single-line JSON outcome record (`unifi.executor.outcome`) on `stderr` for each executed or reconciled request, including `"level"` (`"info"` for `succeeded`, `"warning"` for `refused`, `"error"` for `failed`, `uncertain`, or unknown states) for structured log routing and alerting.
 - `unifi-firewall-mcp.service` runs with `Type=notify` and `WatchdogSec=120s` (emitting `READY=1` after the HTTP socket binds, `WATCHDOG=1` heartbeats, and `STOPPING=1` on shutdown) and serves an unauthenticated `GET /health` probe returning `{"status":"ok","service":"unifi-agent-mcp"}`.
 
 ## Step 7: Smoke-Test and Canary Verification
