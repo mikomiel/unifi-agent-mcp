@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import signal
 import sys
@@ -147,6 +148,27 @@ def reconcile(
     return _outcome(proposal, "uncertain", "UNIFI_READBACK_UNVERIFIED", observed)
 
 
+def _emit_outcome(
+    phase: Literal["execute", "reconcile"],
+    request_id: UUID,
+    proposal: Proposal,
+    outcome: dict[str, str | None],
+) -> None:
+    record: dict[str, str] = {
+        "event": "unifi.executor.outcome",
+        "phase": phase,
+        "request_id": str(request_id),
+        "operation": proposal.operation,
+        "state": str(outcome.get("state") or ""),
+        "code": str(outcome.get("code") or ""),
+    }
+    for field in ("observed_policy_id", "observed_list_id"):
+        value = outcome.get(field)
+        if isinstance(value, str) and value:
+            record[field] = value
+    print(json.dumps(record, separators=(",", ":"), sort_keys=True), file=sys.stderr)
+
+
 def run_ready(
     broker: BrokerClient,
     controller: FirewallController,
@@ -160,14 +182,18 @@ def run_ready(
         try:
             claim = broker.claim(request_id)
             proposal, expires_at = verify_claim(claim, request_id, identity, key)
-            broker.report(request_id, execute(controller, proposal, expires_at))
+            outcome = execute(controller, proposal, expires_at)
+            _emit_outcome("execute", request_id, proposal, outcome)
+            broker.report(request_id, outcome)
         except UniFiApiError as error:
             errors += 1
             print(f"UniFi request {request_id}: {error.code}", file=sys.stderr)
     for request_id in recover:
         try:
             proposal = broker.recovery(request_id)
-            broker.report(request_id, reconcile(controller, proposal))
+            outcome = reconcile(controller, proposal)
+            _emit_outcome("reconcile", request_id, proposal, outcome)
+            broker.report(request_id, outcome)
         except UniFiApiError as error:
             errors += 1
             print(f"UniFi request {request_id}: {error.code}", file=sys.stderr)
@@ -197,27 +223,38 @@ def serve(
     sleep: Callable[[float], None] = time.sleep,
     notify: Callable[[str], object] = sd_notify,
     stop_event: threading.Event | None = None,
+    handle_signals: bool = False,
 ) -> None:
     """Drain the broker's approved queue every `interval` seconds with systemd notifications."""
     if isinstance(interval, bool) or not isinstance(interval, int) or not 1 <= interval <= 60:
         raise ValueError("poll interval must be an integer from 1 to 60 seconds")
-    notify("READY=1")
-    passes = 0
-    while iterations is None or passes < iterations:
-        if stop_event is not None and stop_event.is_set():
-            break
-        passes += 1
-        try:
-            run_ready(broker, controller, identity, key)
-        except UniFiApiError as error:
-            print(error.code, file=sys.stderr)
-        notify("WATCHDOG=1")
-        if stop_event is not None:
-            if stop_event.wait(interval):
+    active_stop = stop_event
+    previous_handlers: dict[int, Any] = {}
+    if handle_signals:
+        if active_stop is None:
+            active_stop = threading.Event()
+        previous_handlers = _install_stop_handlers(active_stop)
+    try:
+        notify("READY=1")
+        passes = 0
+        while iterations is None or passes < iterations:
+            if active_stop is not None and active_stop.is_set():
                 break
-        else:
-            sleep(interval)
-    notify("STOPPING=1")
+            passes += 1
+            try:
+                run_ready(broker, controller, identity, key)
+            except UniFiApiError as error:
+                print(error.code, file=sys.stderr)
+            notify("WATCHDOG=1")
+            if active_stop is not None:
+                if active_stop.wait(interval):
+                    break
+            else:
+                sleep(interval)
+        notify("STOPPING=1")
+    finally:
+        if previous_handlers:
+            _restore_signal_handlers(previous_handlers)
 
 
 def _install_stop_handlers(stop_event: threading.Event) -> dict[int, Any]:
@@ -284,17 +321,13 @@ def main() -> int:
         print("UNIFI_EXECUTOR_CONFIG: invalid executor configuration", file=sys.stderr)
         return 2
 
-    stop_event = threading.Event()
-    previous_handlers = _install_stop_handlers(stop_event)
-    try:
-        serve(
-            broker,
-            controller,
-            identity,
-            key,
-            interval=interval,
-            stop_event=stop_event,
-        )
-    finally:
-        _restore_signal_handlers(previous_handlers)
+    serve(
+        broker,
+        controller,
+        identity,
+        key,
+        interval=interval,
+        stop_event=threading.Event(),
+        handle_signals=True,
+    )
     return 0

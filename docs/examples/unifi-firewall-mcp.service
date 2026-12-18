@@ -6,7 +6,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=exec
+Type=notify
 User=unifi-firewall-mcp
 Group=unifi-firewall-mcp
 Environment=PYTHONDONTWRITEBYTECODE=1
@@ -28,6 +28,7 @@ ExecStart=/usr/local/bin/unifi-agent-mcp
 Restart=on-failure
 RestartPreventExitStatus=2
 RestartSec=5
+WatchdogSec=120s
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

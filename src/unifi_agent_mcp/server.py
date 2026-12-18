@@ -15,8 +15,10 @@ from uuid import UUID
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken, AuthProvider, TokenVerifier, require_scopes
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
-from ._runtime import parse_bool_env, parse_int_env, read_secret_env
+from ._runtime import parse_bool_env, parse_int_env, read_secret_env, uvicorn_sd_notify
 from .broker import BrokerClient
 from .firewall import (
     CreateRule,
@@ -270,6 +272,11 @@ def create_server(
         auth=auth,
         instructions="Inspect UniFi Network and, when configured, request approval for firewall policy, policy ordering, and traffic matching list changes.",
     )
+
+    @mcp.custom_route("/health", methods=["GET"])
+    async def _health(_request: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok", "service": "unifi-agent-mcp"})
+
     register_inspection_tools(mcp, api)
     if approval is not None:
         register_firewall_tools(mcp, *approval, isolated_endpoint=isolated_approval)
@@ -297,6 +304,8 @@ def _resolve_runtime(scope_path: str) -> tuple[bool, str, str, int]:
     if not scope_path:
         if isolated:
             raise ValueError("isolated approval requires UNIFI_FIREWALL_SCOPE_FILE")
+        if any(os.environ.get(name, "").strip() for name in _BEARER_TOKEN_ENV_VARS):
+            raise ValueError("read-only mode does not accept MCP bearer tokens")
         transport = os.environ.get("UNIFI_MCP_TRANSPORT", "stdio").strip() or "stdio"
         if transport not in _TRANSPORTS:
             raise ValueError("invalid transport")
@@ -388,13 +397,15 @@ def main() -> int:
         return 2
     if transport == "stdio":
         mcp.run()
-    elif transport == "sse":
-        mcp.run(transport="sse", host=host, port=port)
     else:
-        mcp.run(
-            transport=cast(Literal["http", "streamable-http"], transport),
-            host=host,
-            port=port,
-            stateless_http=True,
-        )
+        with uvicorn_sd_notify():
+            if transport == "sse":
+                mcp.run(transport="sse", host=host, port=port)
+            else:
+                mcp.run(
+                    transport=cast(Literal["http", "streamable-http"], transport),
+                    host=host,
+                    port=port,
+                    stateless_http=True,
+                )
     return 0

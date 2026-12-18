@@ -333,7 +333,22 @@ class FixtureApi:
     list_id = "66666666-6666-6666-6666-666666666666"
     policy_id = "77777777-7777-7777-7777-777777777777"
 
-    def get(self, path: str, query: dict[str, int] | None = None) -> dict[str, Any]:
+    def get(
+        self, path: str, query: dict[str, int | str] | None = None
+    ) -> dict[str, Any]:
+        if path == f"/v1/sites/{self.site_id}/firewall/policies/ordering":
+            assert query == {
+                "sourceFirewallZoneId": self.zone_id,
+                "destinationFirewallZoneId": self.zone_id,
+            }
+            return {
+                "orderedFirewallPolicyIds": {
+                    "beforeSystemDefined": [self.policy_id],
+                    "afterSystemDefined": [],
+                    "secret": "must-not-leak",
+                },
+                "secret": "must-not-leak",
+            }
         assert query is None
         if path == "/v1/info":
             return {"applicationVersion": "10.4.57", "privateToken": "must-not-leak"}
@@ -553,7 +568,12 @@ def test_firewall_policies_resolve_zone_and_matching_list() -> None:
     result = api.build_firewall_policies(
         FixtureApi(), True, FixtureApi.zone_id, FixtureApi.zone_id
     )
-    policy = result["sites"][0]["policies"][0]
+    site = result["sites"][0]
+    assert site["ordering"] == {
+        "beforeSystemDefined": [FixtureApi.policy_id],
+        "afterSystemDefined": [],
+    }
+    policy = site["policies"][0]
     assert policy["source"]["zone"]["name"] == "Internal"
     assert policy["traffic_matching_lists"] == [
         {
@@ -1121,3 +1141,204 @@ def test_firewall_policies_return_complete_nested_selectors() -> None:
         }
     ]
     assert "must-not-leak" not in json.dumps(result)
+
+
+def test_get_all_ignores_boolean_total_count() -> None:
+    opener = SequenceOpener(
+        [{"data": [{"id": "one"}, {"id": "two"}], "totalCount": True}]
+    )
+    result = api.UniFiNetworkApi(config(), opener=opener).get_all("/v1/sites")
+    assert len(result.items) == 2
+    assert result.total == 2
+    assert result.truncated is False
+
+
+def test_attach_network_prefers_longest_prefix_match() -> None:
+    client = {"ip_address": "192.0.2.42"}
+    zones = {
+        "z-broad": {"name": "BroadZone"},
+        "z-narrow": {"name": "NarrowZone"},
+    }
+    networks = [
+        {
+            "id": "net-broad",
+            "name": "Broad",
+            "vlan_id": 10,
+            "zone_id": "z-broad",
+            "ipv4_subnet": "192.0.2.0/24",
+        },
+        {
+            "id": "net-narrow",
+            "name": "Narrow",
+            "vlan_id": 20,
+            "zone_id": "z-narrow",
+            "ipv4_subnet": "192.0.2.32/27",
+        },
+    ]
+    api._attach_network(client, networks, zones)
+    assert client["network"]["id"] == "net-narrow"
+    assert client["zone"] == {"id": "z-narrow", "name": "NarrowZone"}
+
+
+def test_resolve_policy_deduplicates_and_matches_case_insensitive_list_id() -> None:
+    list_id = "66666666-6666-6666-6666-666666666666"
+    policy: dict[str, Any] = {
+        "source": {"traffic_filter": {"trafficMatchingListId": list_id.upper()}},
+        "destination": {"traffic_filter": {"trafficMatchingListId": list_id}},
+    }
+    lists = {
+        list_id: {"id": list_id, "name": "Shared", "type": "PORTS", "items": []}
+    }
+    api._resolve_policy(policy, {}, lists)
+    assert policy["traffic_matching_lists"] == [lists[list_id]]
+
+
+def test_build_firewall_policies_ordering_modes() -> None:
+    partial_filter = api.build_firewall_policies(
+        FixtureApi(), None, FixtureApi.zone_id, None
+    )
+    assert "ordering" not in partial_filter["sites"][0]
+
+    class NoOrderingApi(FixtureApi):
+        def get(
+            self, path: str, query: dict[str, int | str] | None = None
+        ) -> dict[str, Any]:
+            if path.endswith("/firewall/policies/ordering"):
+                raise api.UniFiApiError("UNIFI_API_UNSUPPORTED", "unavailable")
+            return super().get(path, query)
+
+    unsupported = api.build_firewall_policies(
+        NoOrderingApi(), None, FixtureApi.zone_id, FixtureApi.zone_id
+    )
+    assert unsupported["partial"] is True
+    assert "firewall_policy_ordering" in unsupported["unavailable_relations"]
+    assert "ordering" not in unsupported["sites"][0]
+
+    class HugeOrderingApi(FixtureApi):
+        def get(
+            self, path: str, query: dict[str, int | str] | None = None
+        ) -> dict[str, Any]:
+            if path.endswith("/firewall/policies/ordering"):
+                return {
+                    "orderedFirewallPolicyIds": {
+                        "beforeSystemDefined": [
+                            f"id-{i}" for i in range(api.MAX_ITEMS_PER_FAMILY + 5)
+                        ],
+                        "afterSystemDefined": [],
+                    }
+                }
+            return super().get(path, query)
+
+    huge = api.build_firewall_policies(
+        HugeOrderingApi(), None, FixtureApi.zone_id, FixtureApi.zone_id
+    )
+    assert (
+        len(huge["sites"][0]["ordering"]["beforeSystemDefined"])
+        == api.MAX_ITEMS_PER_FAMILY
+    )
+    assert huge["truncated"] is True
+    assert huge["partial"] is True
+
+
+@pytest.mark.parametrize(
+    ("client_ip", "selector_item", "expected_match"),
+    [
+        ("192.0.2.25", {"type": "SUBNET", "value": "192.0.2.0/24"}, True),
+        ("192.0.2.25", {"type": "SUBNET", "value": "192.0.2.25/32"}, True),
+        ("192.0.2.25", {"type": "SUBNET", "value": "198.51.100.0/24"}, False),
+        (
+            "192.0.2.25",
+            {"type": "IP_ADDRESS_RANGE", "start": "192.0.2.20", "stop": "192.0.2.30"},
+            True,
+        ),
+        (
+            "192.0.2.31",
+            {"type": "IP_ADDRESS_RANGE", "start": "192.0.2.20", "stop": "192.0.2.30"},
+            False,
+        ),
+        ("2001:db8::25", {"type": "IP_ADDRESS", "value": "2001:0db8::0025"}, True),
+        ("2001:db8::25", {"type": "SUBNET", "value": "2001:db8::/64"}, True),
+        ("2001:db8::25", {"type": "SUBNET", "value": "2001:db8:1::/64"}, False),
+    ],
+)
+def test_endpoint_trace_matches_cidr_range_and_ipv6_in_inline_and_list_selectors(
+    client_ip: str, selector_item: dict[str, Any], expected_match: bool
+) -> None:
+    class SelectorTraceApi(FixtureApi):
+        def get(
+            self, path: str, query: dict[str, int | str] | None = None
+        ) -> dict[str, Any]:
+            result = super().get(path, query)
+            if path.endswith(f"/networks/{self.network_id}"):
+                result = dict(result)
+                result["zoneId"] = "88888888-8888-8888-8888-888888888888"
+            return result
+
+        def get_all(self, path: str) -> api.PageResult:
+            result = super().get_all(path)
+            if path.endswith("/firewall/zones"):
+                zones = json.loads(json.dumps(result.items))
+                zones[0]["networkIds"] = []
+                return api.PageResult(zones, result.total, result.truncated)
+            if path.endswith("/clients"):
+                clients = json.loads(json.dumps(result.items))
+                clients[0]["ipAddress"] = client_ip
+                return api.PageResult(clients, result.total, result.truncated)
+            if path.endswith("/firewall/policies"):
+                inline_policy = selector_policy(
+                    id="77777777-7777-4777-8777-000000000001",
+                    name="Inline selector",
+                    source={
+                        "zoneId": "99999999-9999-4999-8999-999999999999",
+                        "trafficFilter": {
+                            "type": "IP_ADDRESS",
+                            "ipAddressFilter": {
+                                "type": "IP_ADDRESSES",
+                                "matchOpposite": False,
+                                "items": [selector_item],
+                            },
+                        },
+                    },
+                    destination={"zoneId": "99999999-9999-4999-8999-999999999999"},
+                )
+                list_policy = selector_policy(
+                    id="77777777-7777-4777-8777-000000000002",
+                    name="List selector",
+                    source={
+                        "zoneId": "99999999-9999-4999-8999-999999999999",
+                        "trafficFilter": {
+                            "type": "IP_ADDRESS",
+                            "ipAddressFilter": {
+                                "type": "TRAFFIC_MATCHING_LIST",
+                                "matchOpposite": False,
+                                "trafficMatchingListId": self.list_id,
+                            },
+                        },
+                    },
+                    destination={"zoneId": "99999999-9999-4999-8999-999999999999"},
+                )
+                return api.PageResult([inline_policy, list_policy], 2, False)
+            if path.endswith("/traffic-matching-lists"):
+                list_type = (
+                    "IPV6_ADDRESSES" if ":" in client_ip else "IPV4_ADDRESSES"
+                )
+                return api.PageResult(
+                    [
+                        {
+                            "id": self.list_id,
+                            "name": "AddrList",
+                            "type": list_type,
+                            "items": [selector_item],
+                        }
+                    ],
+                    1,
+                    False,
+                )
+            return result
+
+    trace = api.build_endpoint_trace(SelectorTraceApi(), client_ip)
+    names = {ref["name"] for ref in trace["matches"][0]["policy_references"]}
+    if expected_match:
+        assert names == {"Inline selector", "List selector"}
+    else:
+        assert names == set()

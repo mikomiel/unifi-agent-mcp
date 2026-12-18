@@ -20,9 +20,15 @@ controller call. The default is 10 seconds.
 
 Use `uv run unifi-agent-mcp` as the stdio MCP command (or set
 `UNIFI_MCP_TRANSPORT` to `streamable-http`, `http`, or `sse` on a loopback
-host, or on a wider host with `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`). The default
-mode exposes configuration, active clients, firewall policy inspection, and
-endpoint tracing.
+host, or on a wider host with `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`). Read-only
+mode refuses `UNIFI_MCP_READ_TOKEN*` or `UNIFI_MCP_REQUEST_TOKEN*` variables at
+startup. Over HTTP transports, `GET /health` responds `200` with
+`{"status": "ok", "service": "unifi-agent-mcp"}` without authentication, and
+`systemd` `sd_notify` emits `READY=1` after the socket binds, periodic
+`WATCHDOG=1` heartbeats when `WatchdogSec` is configured, and `STOPPING=1` on
+shutdown. The default mode exposes configuration, active clients, firewall
+policy inspection (including `site["ordering"]` when both `source_zone_id` and
+`destination_zone_id` are supplied), and endpoint tracing.
 [Firewall management for the first release](https://github.com/mikomiel/unifi-agent-mcp/issues/3)
 
 ## Enable firewall requests
@@ -169,6 +175,8 @@ to the pinned OpenSSH Ed25519 public key. Give only this process
 controller URL, trust configuration, and firewall scope.
 
 By default, each invocation drains the bounded approved queue once and exits.
+Each executed or reconciled request emits one non-secret single-line JSON
+outcome record (`unifi.executor.outcome`) on `stderr`.
 Set `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` to an integer from `1` to `60`
 to run as a continuous polling daemon with `systemd` `sd_notify` readiness
 (`READY=1`), per-pass watchdog heartbeats (`WATCHDOG=1`), and clean shutdown

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import contextmanager
 from uuid import UUID
 
+import httpx2
 import pytest
 from fastmcp import Client, FastMCP
 
@@ -71,7 +73,7 @@ def test_configured_empty_pin_refuses_startup(tmp_path, monkeypatch, capsys) -> 
 def test_controller_timeout_is_bounded() -> None:
     url = "https://controller.example.test/integration"
     assert api_config(url, "example-key", timeout_seconds="7").timeout_seconds == 7
-    for value in ("0", "61", "invalid"):
+    for value in ("0", "61", "invalid", True, False):
         with pytest.raises(UniFiApiError, match="1 to 60 seconds"):
             api_config(url, "example-key", timeout_seconds=value)
 
@@ -427,4 +429,99 @@ def test_authenticated_approval_and_readonly_http_guards(
     monkeypatch.setenv("UNIFI_MCP_PORT", "8947")
     assert main() == 0
     assert captured[0][1] == {"transport": "sse", "host": "127.0.0.1", "port": 8947}
+
+
+@pytest.mark.parametrize(
+    "var",
+    [
+        "UNIFI_MCP_READ_TOKEN",
+        "UNIFI_MCP_READ_TOKEN_FILE",
+        "UNIFI_MCP_REQUEST_TOKEN",
+        "UNIFI_MCP_REQUEST_TOKEN_FILE",
+    ],
+)
+@pytest.mark.parametrize("transport", ["stdio", "streamable-http"])
+def test_readonly_mode_refuses_bearer_token_env_vars(
+    tmp_path, monkeypatch, capsys, var, transport
+) -> None:
+    _base_cli_env(tmp_path, monkeypatch, with_scope=False)
+    monkeypatch.setenv("UNIFI_MCP_TRANSPORT", transport)
+    if var.endswith("_FILE"):
+        tok_file = tmp_path / "unused.tok"
+        tok_file.write_text("synthetic-secret-" + "z" * 24)
+        monkeypatch.setenv(var, str(tok_file))
+    else:
+        monkeypatch.setenv(var, "synthetic-secret-" + "z" * 24)
+    assert main() == 2
+    err = capsys.readouterr().err
+    assert "invalid approval configuration" in err
+    assert "synthetic-secret-" not in err
+
+
+@pytest.mark.parametrize("with_auth", [False, True])
+def test_health_route_responds_without_authentication(with_auth: bool) -> None:
+    api_client = UniFiNetworkApi(
+        api_config("https://controller.example.test/integration", "example-key")
+    )
+    if with_auth:
+        scope = PolicyScope(
+            targets=[RuleTarget(site_id=SITE, source_zone=SOURCE, destination_zone=DESTINATION)]
+        )
+        server = create_server(
+            api_client,
+            auth=_ConfiguredTokens("a" * 32, "b" * 32),
+            approval=(FirewallController(api_client, scope), SyntheticBroker()),  # type: ignore[arg-type]
+        )
+    else:
+        server = create_server(api_client)
+    app = server.http_app(path="/mcp", stateless_http=True)
+
+    async def probe() -> tuple[httpx2.Response, httpx2.Response]:
+        async with (
+            app.router.lifespan_context(app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://mcp.example.test",
+            ) as client,
+        ):
+            get_res = await client.get("/health")
+            post_res = await client.post("/health")
+            return get_res, post_res
+
+    get_res, post_res = asyncio.run(probe())
+    assert get_res.status_code == 200
+    assert get_res.json() == {"status": "ok", "service": "unifi-agent-mcp"}
+    assert post_res.status_code == 405
+
+
+def test_http_transports_wrap_uvicorn_sd_notify_while_stdio_does_not(
+    tmp_path, monkeypatch
+) -> None:
+    events: list[str] = []
+
+    @contextmanager
+    def fake_sd_notify():
+        events.append("enter")
+        try:
+            yield
+        finally:
+            events.append("exit")
+
+    monkeypatch.setattr("unifi_agent_mcp.server.uvicorn_sd_notify", fake_sd_notify)
+    monkeypatch.setattr(FastMCP, "run", lambda self, **kw: events.append(f"run:{kw.get('transport', 'stdio')}"))
+
+    _base_cli_env(tmp_path, monkeypatch, with_scope=False)
+    monkeypatch.setenv("UNIFI_MCP_TRANSPORT", "stdio")
+    assert main() == 0
+    assert events == ["run:stdio"]
+
+    events.clear()
+    monkeypatch.setenv("UNIFI_MCP_TRANSPORT", "streamable-http")
+    assert main() == 0
+    assert events == ["enter", "run:streamable-http", "exit"]
+
+    events.clear()
+    monkeypatch.setenv("UNIFI_MCP_TRANSPORT", "sse")
+    assert main() == 0
+    assert events == ["enter", "run:sse", "exit"]
 
