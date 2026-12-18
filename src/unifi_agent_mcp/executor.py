@@ -148,18 +148,28 @@ def reconcile(
     return _outcome(proposal, "uncertain", "UNIFI_READBACK_UNVERIFIED", observed)
 
 
+def _outcome_level(state: str) -> Literal["info", "warning", "error"]:
+    if state == "succeeded":
+        return "info"
+    if state == "refused":
+        return "warning"
+    return "error"
+
+
 def _emit_outcome(
     phase: Literal["execute", "reconcile"],
     request_id: UUID,
     proposal: Proposal,
     outcome: dict[str, str | None],
 ) -> None:
+    state = str(outcome.get("state") or "")
     record: dict[str, str] = {
         "event": "unifi.executor.outcome",
+        "level": _outcome_level(state),
         "phase": phase,
         "request_id": str(request_id),
         "operation": proposal.operation,
-        "state": str(outcome.get("state") or ""),
+        "state": state,
         "code": str(outcome.get("code") or ""),
     }
     for field in ("observed_policy_id", "observed_list_id"):
