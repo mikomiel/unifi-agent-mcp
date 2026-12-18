@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.3.0...v0.4.0) (2026-12-18)
+
+
+### Features
+
+* add HTTP readiness/health, policy ordering inspection, executor outcome logs, and auth/trace fixes ([#28](https://github.com/mikomiel/unifi-agent-mcp/issues/28)) ([50a69d3](https://github.com/mikomiel/unifi-agent-mcp/commit/50a69d307ada1045a452a72556e71e3228675d76))
+
 ## [0.3.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.2.1...v0.3.0) (2026-12-18)
 
 
