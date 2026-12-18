@@ -70,18 +70,18 @@ On the UniFi controller:
 3. Create a dedicated **Network Site Admin** local account and API key for writes (`write.key`). Keep VLANs, Networks, and Zones protected by keeping the write key isolated to `unifi-firewall-executor`.
 4. Save the verified controller leaf certificate PEM as `/etc/unifi-agent-mcp/controller-cert.pem` (`root:root 0644`).
 
-With `systemd >= 250`, store raw secret values in root-owned files and project them into the unit with `LoadCredential=` and `*_FILE`:
+With `systemd >= 250`, keep raw secret files owned `root:root 0600` and project them into each unit with `LoadCredential=` (`%d/unifi-api-key` and `%d/unifi-write-key`):
 
 ```text
 /etc/unifi-agent-mcp/viewer.key   # mode 0600, root:root — one line, Viewer API key
 /etc/unifi-agent-mcp/write.key    # mode 0600, root:root — one line, Site Admin API key
 ```
 
-If running outside `systemd >= 250` (for example in a container or older init), pass `UNIFI_NETWORK_API_KEY` / `UNIFI_NETWORK_WRITE_KEY` (or a `0640` file readable by the service user via `EnvironmentFile=`) instead. Never set both `VAR` and `VAR_FILE` at the same time.
+If running outside `systemd >= 250` (for example with `EnvironmentFile=` alone or in a container), pass `UNIFI_NETWORK_API_KEY` / `UNIFI_NETWORK_WRITE_KEY` directly, or point `UNIFI_NETWORK_*_KEY_FILE` at a file readable only by that service user (`root:unifi-firewall-mcp 0640` for `viewer.key`, `root:unifi-firewall-executor 0640` for `write.key`) — never expose a `root:root 0600` file via `*_FILE` to an unprivileged process. Never set both `VAR` and `VAR_FILE` at the same time.
 
 ## Step 3: Define `scope.json` and Mirror Policy on the Broker
 
-Start from [`docs/examples/scope.json`](examples/scope.json) and write `/etc/unifi-agent-mcp/scope.json` (`0644` or `0640`):
+Start from [`docs/examples/scope.json`](examples/scope.json) and write `/etc/unifi-agent-mcp/scope.json` (`root:root 0644`, non-secret policy readable by both services):
 
 - Set `targets` to only the intended data zone pairs (`site_id`, `source_zone`, `destination_zone`). Keep gateway management pairs out of `targets`.
 - Add sensitive rules (such as remote administration VPN rules) to `protected_policy_ids`.
@@ -126,7 +126,7 @@ Notes on unit types:
 
 ## Step 7: Smoke-Test and Canary Verification
 
-1. Connect an MCP client using [`docs/examples/mcp-client.json`](examples/mcp-client.json) and call `unifi_config_map` and `unifi_firewall_policies`.
+1. Connect an MCP client using [`docs/examples/mcp-client.json`](examples/mcp-client.json) and call `unifi_config_map` and `unifi_firewall_policies`. Replace `203.0.113.10` with the MCP server host IP (and ensure the client host IP is admitted in `admitted_clients_v4`); for local `unifi-readonly` stdio inspection, supply a Viewer API key readable by the client user (or `UNIFI_NETWORK_API_KEY_FILE` pointing to a client-readable file, never a `root:root 0600` server secret).
 2. Confirm refusals first (no broker submission or controller write):
    - Try updating a `SYSTEM_DEFINED` or `protected_policy_ids` policy (`UNIFI_TARGET_REFUSED`).
 3. Propose creating a **disabled** test rule inside an admitted `targets` pair (`unifi_firewall_create_request`), approve via the returned passkey `approval_url`, and confirm `unifi_firewall_request_status` reaches `succeeded` / `UNIFI_VERIFIED`.

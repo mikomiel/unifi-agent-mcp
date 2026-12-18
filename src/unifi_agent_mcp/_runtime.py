@@ -23,6 +23,25 @@ def parse_bool_env(name: str, *, default: bool = False) -> bool:
     raise ValueError(f"{name} must be a boolean value")
 
 
+def parse_strict_int(
+    raw: str | None,
+    *,
+    name: str,
+    default: int | None,
+    minimum: int,
+    maximum: int,
+    unit: str = "",
+) -> int | None:
+    """Parse an optional strict ASCII integer in `[minimum, maximum]`."""
+    if raw is None:
+        return default
+    text = raw.strip()
+    if not (text.isascii() and text.isdigit() and minimum <= int(text) <= maximum):
+        suffix = f" {unit}" if unit else ""
+        raise ValueError(f"{name} must be an integer from {minimum} to {maximum}{suffix}")
+    return int(text)
+
+
 def parse_int_env(
     name: str,
     *,
@@ -31,13 +50,13 @@ def parse_int_env(
     maximum: int,
 ) -> int | None:
     """Parse an optional strict ASCII integer environment variable in [minimum, maximum]."""
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    text = raw.strip()
-    if not (text.isascii() and text.isdigit() and minimum <= int(text) <= maximum):
-        raise ValueError(f"{name} must be an integer from {minimum} to {maximum}")
-    return int(text)
+    return parse_strict_int(
+        os.environ.get(name),
+        name=name,
+        default=default,
+        minimum=minimum,
+        maximum=maximum,
+    )
 
 
 def read_secret_env(name: str, *, required: bool = False) -> str:

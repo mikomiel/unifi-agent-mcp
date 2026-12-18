@@ -62,3 +62,13 @@ def test_example_systemd_units_declare_expected_service_types() -> None:
     assert "Type=notify\n" in executor_unit
     assert "WatchdogSec=" in executor_unit
     assert "UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=" in executor_unit
+
+
+def test_example_nftables_rule_scopes_drop_to_mcp_port_only() -> None:
+    nft_rules = (EXAMPLES_DIR / "unifi-firewall-mcp.nft").read_text(encoding="utf-8")
+    assert "policy accept;" in nft_rules
+    assert "ip saddr @admitted_clients_v4 tcp dport 8958 accept" in nft_rules
+    assert "tcp dport 8958 drop" in nft_rules
+    assert "tcp dport != 8958" not in nft_rules
+    assert "\n        drop\n" not in nft_rules
+

@@ -233,3 +233,16 @@ def test_executor_main_rejects_ambiguous_empty_missing_and_bad_keys(
     signing.write_text("not-an-ssh-key", encoding="utf-8")
     assert executor.main() == 2
     assert capsys.readouterr().err.strip() == CONFIG_ERROR
+
+
+def test_executor_main_oneshot_catches_unifi_api_error_from_run_ready(
+    ready_executor_env: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(
+        executor,
+        "run_ready",
+        mock.Mock(side_effect=UniFiApiError("UNIFI_BROKER_UNAVAILABLE", "down")),
+    )
+    assert executor.main() == 2
+    assert capsys.readouterr().err.strip() == "UNIFI_BROKER_UNAVAILABLE"
+

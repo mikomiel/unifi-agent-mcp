@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ._runtime import read_secret_env, sd_notify
+from ._runtime import parse_strict_int, read_secret_env, sd_notify
 from .broker import BrokerClient, canonical_json
 from .firewall import (
     PROPOSAL_ADAPTER,
@@ -176,12 +176,14 @@ def run_ready(
 
 def parse_interval(raw: str | None) -> int | None:
     """Parse an optional poll interval (1..60 seconds); None selects one-shot mode."""
-    if raw is None:
-        return None
-    text = raw.strip()
-    if not (text.isascii() and text.isdigit() and 1 <= int(text) <= 60):
-        raise ValueError("poll interval must be an integer from 1 to 60 seconds")
-    return int(text)
+    return parse_strict_int(
+        raw,
+        name="poll interval",
+        default=None,
+        minimum=1,
+        maximum=60,
+        unit="seconds",
+    )
 
 
 def serve(
@@ -273,15 +275,14 @@ def main() -> int:
             ),
         )
         controller = FirewallController(UniFiNetworkApi(config), scope)
+        if interval is None:
+            return run_ready(broker, controller, identity, key)
     except UniFiApiError as error:
         print(error.code, file=sys.stderr)
         return 2
     except (KeyError, OSError, UnicodeError, TypeError, ValueError, UnsupportedAlgorithm):
         print("UNIFI_EXECUTOR_CONFIG: invalid executor configuration", file=sys.stderr)
         return 2
-
-    if interval is None:
-        return run_ready(broker, controller, identity, key)
 
     stop_event = threading.Event()
     previous_handlers = _install_stop_handlers(stop_event)
