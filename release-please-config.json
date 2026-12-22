@@ -1,6 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "release-type": "python",
+  "bump-minor-pre-major": true,
   "include-v-in-tag": true,
   "include-component-in-tag": false,
   "packages": {
@@ -14,7 +15,16 @@
         }
       ],
       "draft": true,
-      "force-tag-creation": true
+      "force-tag-creation": true,
+      "changelog-sections": [
+        { "type": "feat", "section": "Features" },
+        { "type": "fix", "section": "Bug Fixes" },
+        { "type": "perf", "section": "Performance" },
+        { "type": "docs", "section": "Documentation", "hidden": true },
+        { "type": "chore", "section": "Chores", "hidden": true },
+        { "type": "test", "section": "Tests", "hidden": true },
+        { "type": "refactor", "section": "Refactor", "hidden": true }
+      ]
     }
   }
 }
