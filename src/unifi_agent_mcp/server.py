@@ -8,6 +8,7 @@ import hmac
 import os
 import sys
 from collections.abc import Callable
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -275,6 +276,7 @@ def create_server(
         raise ValueError("an isolated approval endpoint requires approval")
     mcp = FastMCP(
         "unifi-agent-mcp",
+        version=version("unifi-agent-mcp"),
         auth=auth,
         instructions="Inspect UniFi Network and, when configured, request approval for firewall policy, policy ordering, and traffic matching list changes.",
     )
