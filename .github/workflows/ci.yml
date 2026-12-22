@@ -43,7 +43,8 @@ jobs:
           uv lock --check
           uv run ruff check .
           uv run pytest -q
-          uv build
+          uv build --no-sources
+          uv tool run --isolated --no-config --from dist/*.whl -- unifi-agent-mcp --version
 
   public-content:
     runs-on: ubuntu-24.04
