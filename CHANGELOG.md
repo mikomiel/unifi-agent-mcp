@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.5.0...v0.5.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* report the package version to MCP clients ([#39](https://github.com/mikomiel/unifi-agent-mcp/issues/39)) ([bd2353c](https://github.com/mikomiel/unifi-agent-mcp/commit/bd2353cdad72e9d40bc1019a3382f0fda3eec544))
+
 ## [0.5.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.4.0...v0.5.0) (2026-12-22)
 
 
