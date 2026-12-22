@@ -18,12 +18,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-    outputs:
-      version: ${{ steps.verify.outputs.version }}
-      latest: ${{ steps.verify.outputs.latest }}
     steps:
-      - id: verify
-        uses: mikomiel/merge-guard/actions/release-verify@3743da48ab815532c5c8217e5eacc52b157f436a  # main
+      - uses: mikomiel/merge-guard/actions/release-verify@53f11bb390559eb9a5f15e1ee0a377b5d0d3eeca  # v0.5.0-rc
 
   python:
     needs: verify
@@ -32,7 +28,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/merge-guard/actions/release-python@3743da48ab815532c5c8217e5eacc52b157f436a  # main
+      - uses: mikomiel/merge-guard/actions/release-python@53f11bb390559eb9a5f15e1ee0a377b5d0d3eeca  # v0.5.0-rc
         with:
           command: unifi-agent-mcp --version
 
@@ -64,7 +60,6 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@3743da48ab815532c5c8217e5eacc52b157f436a  # main
+      - uses: mikomiel/merge-guard/actions/release-finalize@53f11bb390559eb9a5f15e1ee0a377b5d0d3eeca  # v0.5.0-rc
         with:
-          latest: ${{ needs.verify.outputs.latest }}
           pypi-project: unifi-agent-mcp
