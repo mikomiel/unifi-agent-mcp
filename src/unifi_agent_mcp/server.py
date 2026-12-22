@@ -18,7 +18,13 @@ from fastmcp.server.auth import AccessToken, AuthProvider, TokenVerifier, requir
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from ._runtime import parse_bool_env, parse_int_env, read_secret_env, uvicorn_sd_notify
+from ._runtime import (
+    parse_arguments,
+    parse_bool_env,
+    parse_int_env,
+    read_secret_env,
+    uvicorn_sd_notify,
+)
 from .broker import BrokerClient
 from .firewall import (
     CreateRule,
@@ -341,6 +347,9 @@ def _resolve_runtime(scope_path: str) -> tuple[bool, str, str, int]:
 
 def main() -> int:
     """Serve inspection or approval mode over stdio or HTTP."""
+    parse_arguments(
+        "unifi-agent-mcp", "MCP server for UniFi Network inspection and firewall requests."
+    )
     try:
         scope_path = os.environ.get("UNIFI_FIREWALL_SCOPE_FILE", "").strip()
         isolated, transport, host, port = _resolve_runtime(scope_path)

@@ -1,0 +1,65 @@
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  # Continues a release that failed halfway: run it on the tag.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-verify@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+
+  python:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-python@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+        with:
+          command: unifi-agent-mcp --version
+
+  # PyPI trusts this file name, so this job cannot move to a shared workflow or
+  # action. It runs no code of the repository.
+  pypi:
+    needs: python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-python
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          # A second run is allowed. `finalize` proves that PyPI has the same files.
+          skip-existing: true
+
+  finalize:
+    needs: [verify, pypi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-finalize@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+        with:
+          pypi-project: unifi-agent-mcp

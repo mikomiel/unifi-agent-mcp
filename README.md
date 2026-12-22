@@ -6,9 +6,41 @@ The service starts in read-only mode. An opt-in approval mode lets authorized ca
 
 The integration targets the UniFi Network Integration API. Find the API reference for your installed version under **UniFi Network → Integrations**. [Ubiquiti's API guide](https://help.ui.com/hc/en-us/articles/30076656117655-Getting-Started-with-the-Official-UniFi-API)
 
-## Run from source
+## Install
 
-Install the project with `uv sync --frozen`. Configure `UNIFI_NETWORK_URL` with
+The package is on [PyPI](https://pypi.org/project/unifi-agent-mcp/) and needs
+Python 3.12 or later. With [uv](https://docs.astral.sh/uv/), an MCP client can
+start the server without a separate installation:
+
+```json
+{
+  "mcpServers": {
+    "unifi": {
+      "command": "uvx",
+      "args": ["unifi-agent-mcp"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test/proxy/network/integration",
+        "UNIFI_NETWORK_API_KEY_FILE": "/path/to/viewer.key"
+      }
+    }
+  }
+}
+```
+
+For a permanent installation of both commands, run
+`uv tool install unifi-agent-mcp` or `pipx install unifi-agent-mcp`.
+
+Each [GitHub release](https://github.com/mikomiel/unifi-agent-mcp/releases) has
+the same files as PyPI, with `SHA256SUMS` and a build attestation:
+
+```sh
+gh release download --repo mikomiel/unifi-agent-mcp --pattern '*.whl'
+gh attestation verify unifi_agent_mcp-*.whl --repo mikomiel/unifi-agent-mcp
+```
+
+## Configure
+
+Configure `UNIFI_NETWORK_URL` with
 the controller's HTTPS Integration API base, such as
 `https://controller.example.test/proxy/network/integration`. Provide the
 inspection key through `UNIFI_NETWORK_API_KEY` or `UNIFI_NETWORK_API_KEY_FILE`
@@ -18,7 +50,7 @@ to the verified controller leaf certificate for a self-signed deployment.
 Set `UNIFI_NETWORK_TIMEOUT_SECONDS` to a value from 1 to 60 seconds per
 controller call. The default is 10 seconds.
 
-Use `uv run unifi-agent-mcp` as the stdio MCP command (or set
+The `unifi-agent-mcp` command serves MCP over stdio by default (or set
 `UNIFI_MCP_TRANSPORT` to `streamable-http`, `http`, or `sse` on a loopback
 host, or on a wider host with `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`). Read-only
 mode refuses `UNIFI_MCP_READ_TOKEN*` or `UNIFI_MCP_REQUEST_TOKEN*` variables at
@@ -86,8 +118,8 @@ CLI refuses `UNIFI_MCP_ISOLATED_APPROVAL=1` if any `UNIFI_MCP_*_TOKEN*`
 variable is set, or if `UNIFI_MCP_HOST` is non-loopback without an explicit
 `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. The tools then carry no scope check, so
 the deployer's transport or host firewall admission must restrict that endpoint
-to approved requesters. See the [deployment guide](docs/deployment.md) and
-blank templates in [examples](docs/examples/).
+to approved requesters. See the [deployment guide](https://github.com/mikomiel/unifi-agent-mcp/blob/main/docs/deployment.md) and
+blank templates in [examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
 
 Configure `UNIFI_BROKER_URL`, `UNIFI_BROKER_CLIENT_CERT_FILE`,
 `UNIFI_BROKER_CLIENT_KEY_FILE`, and the optional `UNIFI_BROKER_CA_FILE`
@@ -180,8 +212,8 @@ outcome record (`unifi.executor.outcome`) on `stderr`.
 Set `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` to an integer from `1` to `60`
 to run as a continuous polling daemon with `systemd` `sd_notify` readiness
 (`READY=1`), per-pass watchdog heartbeats (`WATCHDOG=1`), and clean shutdown
-(`STOPPING=1`) on `SIGTERM`/`SIGINT`. See [the deployment guide](docs/deployment.md)
-and [systemd unit examples](docs/examples/).
+(`STOPPING=1`) on `SIGTERM`/`SIGINT`. See [the deployment guide](https://github.com/mikomiel/unifi-agent-mcp/blob/main/docs/deployment.md)
+and [systemd unit examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
 
 The executor needs privilege-broker 0.4.0 or later. It sends the header
 `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list` on each work,
@@ -192,6 +224,6 @@ carries no observed ID. The executor applies only what its own scope file
 allows, so keep `allow_reorder` and `traffic_list_sites` the same as in
 the broker's UniFi policy.
 
-Use [GitHub Issues](https://github.com/mikomiel/unifi-agent-mcp/issues) for defects and feature requests. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+Use [GitHub Issues](https://github.com/mikomiel/unifi-agent-mcp/issues) for defects and feature requests. See [SECURITY.md](https://github.com/mikomiel/unifi-agent-mcp/blob/main/SECURITY.md) for private vulnerability reporting.
 
-Licensed under [Apache-2.0](LICENSE).
+Licensed under [Apache-2.0](https://github.com/mikomiel/unifi-agent-mcp/blob/main/LICENSE).
