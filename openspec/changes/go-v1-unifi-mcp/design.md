@@ -71,15 +71,15 @@ Because `privilege-broker` hashes the canonical JSON proposal with SHA-256 and s
 | Aspect | Mode 1: Read-Only (default) | Mode 2: Passkey 2FA (`privilege-broker`) | Mode 3: Unsafe Direct / YOLO (opt-in) |
 | --- | --- | --- | --- |
 | Activation | No scope/broker/unsafe flags | `UNIFI_FIREWALL_SCOPE_FILE` + `UNIFI_BROKER_*` (no unsafe flags) | `--unsafe-direct-writes` **AND** `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK` |
-| Optional scope waiver | Rejected (exit `2`) | Rejected (exit `2`) | `--unsafe-direct-unscoped` (waives zone-pair/site scope only) |
+| Optional scope waiver | Rejected (exit `2`) | Rejected (exit `2`) | `--unsafe-direct-unscoped` (waives `targets`/`traffic_list_sites`; without `scope.json` also waives `allow_reorder`/`traffic_list_exceptions`) |
 | Mixing with `UNIFI_BROKER_URL` | N/A (read-only) | Active | **Refused (exit `2`)** |
 | Missing half of double opt-in | N/A | N/A | **Refused (exit `2`)** |
 | Controller key in MCP | Viewer (`UNIFI_NETWORK_API_KEY*`); rejects `UNIFI_NETWORK_WRITE_KEY*` | Viewer (`UNIFI_NETWORK_API_KEY*`); rejects `UNIFI_NETWORK_WRITE_KEY*` | Requires `UNIFI_NETWORK_WRITE_KEY*` (optional Viewer key for reads; if absent, write key serves both) |
 | Controller key in executor | N/A | Write key (`UNIFI_NETWORK_WRITE_KEY*`) only | N/A (no broker/executor) |
-| MCP bearer tokens | **Refused (exit `2`)** | Required on loopback (default), or refused with `UNIFI_MCP_ISOLATED_APPROVAL=1` | `stdio` allowed; HTTP requires loopback or explicit `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` unless bearer tokens configured |
+| MCP bearer tokens | **Refused (exit `2`)** | Required on loopback (default), or refused with `UNIFI_MCP_ISOLATED_APPROVAL=1` | **Refused (exit `2`)**; `stdio` or loopback HTTP by default, non-loopback requires `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` |
 | Registered tools | 9 diagnostic tools | 9 diagnostic + 9 approval/status/list tools | 9 diagnostic + 7 `*_direct` tools |
 | Startup warning & audit | Normal info startup | Normal info startup | Prominent `stderr` warning banner + `unifi.direct.outcome` JSON per mutation attempt |
-| Guardrails preserved | N/A (no writes) | Full schema, scope, denylists, scan, read-back, Ed25519 grant | Full schema, `scope.json` (unless `--unsafe-direct-unscoped`), protected policy/device/port denylists, traffic-list scan (`UNIFI_SCAN_INCOMPLETE`), read-back |
+| Guardrails preserved | N/A (no writes) | Full schema, scope, `protected_policy_ids`, scan, read-back, Ed25519 grant | Full schema, `scope.json` (unless `--unsafe-direct-unscoped`), `protected_policy_ids` when `scope.json` provided, traffic-list scan (`UNIFI_SCAN_INCOMPLETE`), read-back |
 | Hard-blocked ops | Enforced | Enforced | Enforced (even with `--unsafe-direct-unscoped`) |
 
 **Mode 3 specifics:**
@@ -92,8 +92,11 @@ Because `privilege-broker` hashes the canonical JSON proposal with SHA-256 and s
   - `unifi_traffic_list_update_direct`
   - `unifi_traffic_list_delete_direct`
 - **Direct tool annotations:** `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`.
-- **Mode 3 transport admission:** `stdio` is allowed; HTTP transports require loopback unless `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` is explicitly set (or bearer tokens are configured for authenticated direct use), preventing accidental LAN exposure of direct write tools.
-- **Mode 3 `scope.json` and denylists:** When `--unsafe-direct-unscoped` is **not** set, `UNIFI_FIREWALL_SCOPE_FILE` is required and enforced identically to Mode 2. When `--unsafe-direct-unscoped` **is** set, zone-pair and site allowlist checks are waived, while optional `protected_policy_ids`, plus any configured `protected_device_ids` / `protected_ports` denylist fields (and static built-in guardrails), remain enforced. If `UNIFI_FIREWALL_SCOPE_FILE` is omitted with `--unsafe-direct-unscoped`, the server creates an unscoped `PolicyScope` with all hard-blocks active.
+- **Mode 3 transport admission:** Fail closed and explicit: refuses `UNIFI_MCP_READ_TOKEN*` and `UNIFI_MCP_REQUEST_TOKEN*` with exit `2`, allows `stdio` or loopback HTTP by default, and refuses non-loopback HTTP binds unless `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` is explicitly set (zero undefined auth surface).
+- **Mode 3 `scope.json` and denylists:** `PolicyScope` in v0.5.1 (`extra="forbid"`) contains only `targets`, `protected_policy_ids`, `allow_reorder`, `traffic_list_sites`, and `traffic_list_exceptions`; device/port denylists (`protected_device_ids`, `protected_ports`) do **not** exist in v0.5.1 and are deferred until device/PoE mutation tools are added in #50.
+  - Default Mode 3 (without `--unsafe-direct-unscoped`): requires `UNIFI_FIREWALL_SCOPE_FILE` and enforces the full `PolicyScope` identically to Mode 2.
+  - `--unsafe-direct-unscoped` **with** `UNIFI_FIREWALL_SCOPE_FILE`: loads `PolicyScope`, waives `targets` and `traffic_list_sites`, and continues honoring `protected_policy_ids`, `allow_reorder`, and `traffic_list_exceptions` from that file.
+  - `--unsafe-direct-unscoped` **without** `UNIFI_FIREWALL_SCOPE_FILE`: waives `targets`, `traffic_list_sites`, `allow_reorder`, and `traffic_list_exceptions` scope gates (all user-defined firewall rules, reorders, and traffic lists are permitted except hard-blocked system/default-index rules; traffic-list scans still fail closed on `UNIFI_SCAN_INCOMPLETE` and still refuse system-defined, derived, or default-index references).
 - **Mode 3 `unifi.direct.outcome` JSON audit log on `stderr`:** Single-line JSON for every mutation attempt with `event: "unifi.direct.outcome"`, `level` (`"info"` for `succeeded`, `"warning"` for `refused`, `"error"` for `failed`/`uncertain`), `timestamp` (RFC 3339 UTC), `operation`, `state`, `code`, `unscoped` (bool), `reason`, and optional `target_id` / `observed_policy_id` / `observed_list_id`. Zero secret values or raw controller response bodies.
 - **Hard-blocked in EVERY mode (1, 2, 3, including `--unsafe-direct-unscoped`):**
   1. Mutating any system-defined policy (`metadata.origin != "USER_DEFINED"`).
@@ -166,7 +169,7 @@ Every read-only tool returns `unifi-read.v1`, enforces `MAX_RESPONSE_BYTES` and 
   - Switch `release-please-config.json` from Python/`uv.lock` to Go/version manifest updates aligned with `v1.0.0`.
 - **CI hygiene (`ci.yml`):**
   - `go mod tidy -diff`, `go mod verify`, `gofmt -l .`, `go vet ./...`, `go test -race -shuffle=on -timeout 120s ./...`, cross-build all four target platforms, `tests/contract/run.py` against both static binaries, `public-content` (`gitleaks` + `scripts/check_estate_identifiers.py`), `dependency-review`.
-  - Transition `.github/workflows/codeql.yml` language matrix from `python` to `go`.
+  - Ensure CodeQL covers Go once `go.mod` lands — automatically via GitHub CodeQL Default Setup (currently enabled on `mikomiel/unifi-agent-mcp`), or by updating `.github/workflows/codeql.yml` if Advanced Setup is configured.
   - Update `.github/dependabot.yml` to replace any Python/`uv` updates (#32) with grouped weekly `gomod` updates.
 - **Resource and startup budgets:**
   - Idle RSS `<= 20 MiB` per binary (target ~10–15 MiB) measured after initialization on Linux `amd64`.

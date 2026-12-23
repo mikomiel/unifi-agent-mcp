@@ -95,7 +95,7 @@ Create and update requests SHALL use typed canonical models covering all support
 
 ### Requirement: CLI entrypoints accept file-backed credentials exclusively with direct values
 
-Both Go binaries SHALL accept `*_FILE` variants (`UNIFI_NETWORK_API_KEY_FILE`, `UNIFI_NETWORK_WRITE_KEY_FILE`, `UNIFI_MCP_READ_TOKEN_FILE`, `UNIFI_MCP_REQUEST_TOKEN_FILE`) compatible with `systemd` `LoadCredential`. Each pair SHALL reject simultaneous values, empty files, and unreadable files with exit `2` and zero secret output. Modes 1 and 2 SHALL refuse `UNIFI_NETWORK_WRITE_KEY*`.
+Both Go binaries SHALL accept `*_FILE` variants (`UNIFI_NETWORK_API_KEY_FILE`, `UNIFI_NETWORK_WRITE_KEY_FILE`, `UNIFI_MCP_READ_TOKEN_FILE`, `UNIFI_MCP_REQUEST_TOKEN_FILE`) compatible with `systemd` `LoadCredential`. Each pair SHALL reject simultaneous values, empty files, and unreadable files with exit `2` and zero secret output. `unifi-agent-mcp` in Modes 1 and 2 SHALL refuse `UNIFI_NETWORK_WRITE_KEY*`.
 
 #### Scenario: Credential read from file
 
@@ -238,26 +238,31 @@ The broker client SHALL map HTTP `429` responses to `UNIFI_BROKER_RATE_LIMITED` 
 
 ### Requirement: Unsafe direct write mode requires explicit double opt-in
 
-Mode 3 (unsafe direct writes, explicitly not recommended) SHALL activate only when both `--unsafe-direct-writes` and `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK` are set, with `UNIFI_BROKER_URL` unset. Missing either half, an incorrect acknowledgement string, or mixing with `UNIFI_BROKER_URL` SHALL fail closed with exit code `2`.
+Mode 3 (unsafe direct writes, explicitly not recommended) SHALL activate only with both `--unsafe-direct-writes` and `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`, with `UNIFI_BROKER_URL` and `UNIFI_MCP_*_TOKEN*` unset. It SHALL allow `stdio` or loopback HTTP by default, requiring `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` for non-loopback HTTP. Invalid combinations SHALL exit `2`.
 
 #### Scenario: Complete double opt-in activates distinct direct tools
 
-- **WHEN** `unifi-agent-mcp` starts with `--unsafe-direct-writes`, `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`, a write key, a valid `UNIFI_FIREWALL_SCOPE_FILE`, and no `UNIFI_BROKER_URL`
+- **WHEN** `unifi-agent-mcp` starts with `--unsafe-direct-writes`, `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`, a write key, a valid `UNIFI_FIREWALL_SCOPE_FILE`, and no `UNIFI_BROKER_URL` or bearer tokens
 - **THEN** the server SHALL print an unmistakable warning banner to `stderr` and register the nine diagnostic tools plus the seven `*_direct` mutation tools
 
-#### Scenario: Incomplete opt-in or mixed broker config refused
+#### Scenario: Incomplete opt-in, bearer tokens, or mixed broker config refused
 
-- **WHEN** only one opt-in half is supplied, the env value differs from `I_UNDERSTAND_THE_RISK`, or `UNIFI_BROKER_URL` is also set
+- **WHEN** only one opt-in half is supplied, the env value differs from `I_UNDERSTAND_THE_RISK`, `UNIFI_BROKER_URL` is set, any `UNIFI_MCP_READ_TOKEN*`/`UNIFI_MCP_REQUEST_TOKEN*` is set, or a non-loopback HTTP host lacks `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`
 - **THEN** `unifi-agent-mcp` SHALL refuse startup with exit `2` and a clear configuration error on `stderr`
 
-#### Scenario: Optional unscoped flag waives only zone-pair and site scope
+#### Scenario: Unscoped Mode 3 without a scope file
 
-- **WHEN** `--unsafe-direct-unscoped` accompanies valid Mode 3 double opt-in
-- **THEN** zone-pair and site allowlist checks SHALL be waived while schema validation, denylists, reference scans, hard-blocks, and read-back verification remain enforced
+- **WHEN** `--unsafe-direct-unscoped` accompanies valid Mode 3 double opt-in with no `UNIFI_FIREWALL_SCOPE_FILE`
+- **THEN** `targets`, `traffic_list_sites`, `allow_reorder`, and `traffic_list_exceptions` scope gates SHALL be waived while schema validation, traffic-list reference scans (`UNIFI_SCAN_INCOMPLETE` and system/derived/default-index refusals), hard-blocks, and read-back verification remain enforced
+
+#### Scenario: Unscoped Mode 3 with a scope file
+
+- **WHEN** `--unsafe-direct-unscoped` accompanies valid Mode 3 double opt-in and a valid `UNIFI_FIREWALL_SCOPE_FILE`
+- **THEN** `targets` and `traffic_list_sites` SHALL be waived while `protected_policy_ids`, `allow_reorder`, and `traffic_list_exceptions` from that file remain enforced
 
 ### Requirement: Unsafe direct write mode audits outcomes and preserves guardrails
 
-Every Mode 3 mutation attempt SHALL validate the canonical schema, enforce `scope.json` (unless `--unsafe-direct-unscoped`), enforce protected policy/device/port denylists, run fail-closed traffic-list reference scans (`UNIFI_SCAN_INCOMPLETE`), verify outcomes by post-write read-back without replaying writes, and emit one non-secret `unifi.direct.outcome` JSON audit record on `stderr`.
+Every Mode 3 mutation attempt SHALL validate the canonical schema, enforce `scope.json` (unless `--unsafe-direct-unscoped`), honor `protected_policy_ids` when `scope.json` is provided, run fail-closed traffic-list reference scans (`UNIFI_SCAN_INCOMPLETE`), verify outcomes by post-write read-back without replaying writes, and emit one non-secret `unifi.direct.outcome` JSON audit record on `stderr`.
 
 #### Scenario: Direct write lost response reconciles by read-back
 

@@ -30,16 +30,16 @@
 
 ## 5. Mode 3 Unsafe Direct / YOLO & Hard-Blocked Invariants (Refs #47)
 
-- [ ] 5.1 Implement Mode 3 double opt-in validation (`--unsafe-direct-writes` + `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`), refusing missing halves, wrong values, or `UNIFI_BROKER_URL` with exit `2`, plus optional `--unsafe-direct-unscoped`.
+- [ ] 5.1 Implement Mode 3 double opt-in validation (`--unsafe-direct-writes` + `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`), refusing missing halves, wrong values, `UNIFI_BROKER_URL`, `UNIFI_MCP_READ_TOKEN*`/`UNIFI_MCP_REQUEST_TOKEN*`, or non-loopback HTTP without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` with exit `2`, plus `--unsafe-direct-unscoped` (with and without `UNIFI_FIREWALL_SCOPE_FILE`).
 - [ ] 5.2 Register the seven distinct `*_direct` tools with `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`, unmistakable startup warning on `stderr`, and `unifi.direct.outcome` structured JSON audit records for every attempt.
-- [ ] 5.3 Verify Mode 3 preserves canonical schema validation, `scope.json` (by default), protected policy/device/port denylists, fail-closed `UNIFI_SCAN_INCOMPLETE` scans, and single-pass post-write read-back without write replay.
+- [ ] 5.3 Verify Mode 3 preserves canonical schema validation, `scope.json` (by default), `protected_policy_ids` when `scope.json` is provided (device/port denylists deferred to #50), fail-closed `UNIFI_SCAN_INCOMPLETE` scans, and single-pass post-write read-back without write replay.
 - [ ] 5.4 Enforce and test hard blocks in Modes 1, 2, and 3 (including `--unsafe-direct-unscoped`): system-defined policies, default-index `2147483647` policies, VLAN/network deletion, firewall zone deletion, device unadoption, and secret disclosure.
 
 ## 6. Packaging, CI, CodeQL, Dependabot & Release Automation (Refs #44)
 
 - [ ] 6.1 Add deterministic `scripts/build_wheels.py` building `linux/amd64`, `linux/arm64`, `darwin/amd64`, and `darwin/arm64` static wheels (`SOURCE_DATE_EPOCH`, sorted entries, `0755` perms, `Root-Is-Purelib: false`, shim launchers for both binaries).
 - [ ] 6.2 Update `.github/workflows/ci.yml` (`go mod tidy -diff`, `go mod verify`, `gofmt`, `go vet`, `go test -race -shuffle=on`, cross-build check, `tests/contract/run.py`, `public-content`, `dependency-review`).
-- [ ] 6.3 Update `.github/workflows/codeql.yml` language matrix from `python` to `go` and `.github/dependabot.yml` to grouped weekly `gomod` updates (superseding Python `uv` #32).
+- [ ] 6.3 Ensure CodeQL covers Go once `go.mod` lands (automatically via GitHub CodeQL Default Setup, or by updating `.github/workflows/codeql.yml` if Advanced Setup is configured), and update `.github/dependabot.yml` to grouped weekly `gomod` updates (superseding Python `uv` #32).
 - [ ] 6.4 Update `.github/workflows/release.yml` (preserving `permissions: {}` and trusted-publishing `pypi` job) and `release-please-config.json` to emit four attested wheels, `SHA256SUMS`, and immutable GitHub Releases; update `README.md`, `docs/deployment.md`, and `docs/examples/*` with synthetic data only.
 
 ## 7. Verification Against Installed Artifacts & Cutover (Refs #44, #46, #47, #48)
