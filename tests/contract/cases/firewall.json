@@ -1,0 +1,340 @@
+{
+  "cases": [
+    {
+      "id": "firewall:isolated-tool-list",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "expect_tools": {
+        "$exact": [
+          "unifi_active_clients",
+          "unifi_config_map",
+          "unifi_firewall_create_request",
+          "unifi_firewall_delete_request",
+          "unifi_firewall_policies",
+          "unifi_firewall_reorder_request",
+          "unifi_firewall_request_status",
+          "unifi_firewall_update_request",
+          "unifi_trace_endpoint",
+          "unifi_traffic_list_create_request",
+          "unifi_traffic_list_delete_request",
+          "unifi_traffic_list_update_request"
+        ]
+      }
+    },
+    {
+      "id": "firewall:create-request-always-disabled",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_create_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "reason": "Create synthetic disabled rule",
+        "rule": {
+          "name": "Synthetic Rule",
+          "description": "Created disabled",
+          "loggingEnabled": false,
+          "action": {"type": "ALLOW", "allowReturnTraffic": true},
+          "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+          "destination": {"zoneId": "${DEST_ZONE_ID}"},
+          "ipProtocolScope": {"ipVersion": "IPV4"}
+        }
+      },
+      "expect": {
+        "request_id": "${REQUEST_1_ID}",
+        "status": "pending",
+        "approval_url": "https://broker.example.test/v1/unifi/requests/${REQUEST_1_ID}/approval"
+      },
+      "broker_submitted_count": 1,
+      "expect_broker_submitted": {
+        "operation": "create",
+        "policy_id": null,
+        "before": null,
+        "after": {
+          "name": "Synthetic Rule",
+          "enabled": false,
+          "loggingEnabled": false
+        },
+        "target": {
+          "site_id": "${SITE_ID}",
+          "source_zone": "${SOURCE_ZONE_ID}",
+          "destination_zone": "${DEST_ZONE_ID}"
+        }
+      }
+    },
+    {
+      "id": "firewall:update-request-replace-and-clear",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "controller_state": {
+        "policies": [
+          {
+            "id": "${POLICY_1_ID}",
+            "name": "Allow App",
+            "enabled": false,
+            "index": 10000,
+            "metadata": {"origin": "USER_DEFINED", "configurable": true},
+            "action": {"type": "ALLOW", "allowReturnTraffic": true},
+            "source": {
+              "zoneId": "${SOURCE_ZONE_ID}",
+              "trafficFilter": {
+                "type": "IP_ADDRESS",
+                "ipAddressFilter": {
+                  "type": "TRAFFIC_MATCHING_LIST",
+                  "matchOpposite": false,
+                  "trafficMatchingListId": "${LIST_ID}"
+                }
+              }
+            },
+            "destination": {"zoneId": "${DEST_ZONE_ID}"},
+            "ipProtocolScope": {"ipVersion": "IPV4"},
+            "loggingEnabled": false,
+            "description": "Contract fixture policy",
+            "schedule": {
+              "mode": "EVERY_DAY",
+              "timeFilter": {"startTime": "08:00", "stopTime": "18:00"}
+            }
+          }
+        ]
+      },
+      "tool": "unifi_firewall_update_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_1_ID}",
+        "reason": "Rename rule and clear optional fields",
+        "edit": {
+          "name": "Allow App Renamed",
+          "clear": ["description", "schedule"]
+        }
+      },
+      "expect": {
+        "request_id": "${REQUEST_1_ID}",
+        "status": "pending"
+      },
+      "broker_submitted_count": 1,
+      "expect_broker_submitted": {
+        "operation": "update",
+        "policy_id": "${POLICY_1_ID}",
+        "after": {
+          "name": "Allow App Renamed",
+          "description": {"$absent": true},
+          "schedule": {"$absent": true}
+        }
+      }
+    },
+    {
+      "id": "firewall:delete-request",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_delete_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_2_ID}",
+        "reason": "Remove unused metrics rule"
+      },
+      "expect": {
+        "request_id": "${REQUEST_1_ID}",
+        "status": "pending"
+      },
+      "broker_submitted_count": 1,
+      "expect_broker_submitted": {
+        "operation": "delete",
+        "policy_id": "${POLICY_2_ID}",
+        "after": null
+      }
+    },
+    {
+      "id": "firewall:reorder-request-valid-permutation",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_reorder_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "source_zone": "${SOURCE_ZONE_ID}",
+        "destination_zone": "${DEST_ZONE_ID}",
+        "order": {
+          "beforeSystemDefined": [],
+          "afterSystemDefined": ["${POLICY_2_ID}", "${POLICY_1_ID}", "${POLICY_3_ID}"]
+        },
+        "reason": "Swap first two user rules while keeping protected rule pinned"
+      },
+      "expect": {
+        "request_id": "${REQUEST_1_ID}",
+        "status": "pending"
+      },
+      "broker_submitted_count": 1,
+      "expect_broker_submitted": {
+        "operation": "reorder",
+        "order": {
+          "beforeSystemDefined": {"$exact": []},
+          "afterSystemDefined": {
+            "$exact": ["${POLICY_1_ID}", "${POLICY_2_ID}", "${POLICY_3_ID}"]
+          }
+        },
+        "after_order": {
+          "beforeSystemDefined": {"$exact": []},
+          "afterSystemDefined": {
+            "$exact": ["${POLICY_2_ID}", "${POLICY_1_ID}", "${POLICY_3_ID}"]
+          }
+        }
+      }
+    },
+    {
+      "id": "firewall:reorder-refuses-moving-protected-rule",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_reorder_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "source_zone": "${SOURCE_ZONE_ID}",
+        "destination_zone": "${DEST_ZONE_ID}",
+        "order": {
+          "beforeSystemDefined": [],
+          "afterSystemDefined": ["${POLICY_3_ID}", "${POLICY_1_ID}", "${POLICY_2_ID}"]
+        },
+        "reason": "Attempt to move protected rule"
+      },
+      "error_contains": ["UNIFI_TARGET_REFUSED"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "firewall:reorder-refuses-non-permutation",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_reorder_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "source_zone": "${SOURCE_ZONE_ID}",
+        "destination_zone": "${DEST_ZONE_ID}",
+        "order": {
+          "beforeSystemDefined": [],
+          "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_2_ID}"]
+        },
+        "reason": "Attempt to drop a rule from ordering"
+      },
+      "error_contains": ["UNIFI_INPUT_INVALID"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "firewall:update-refuses-protected-policy",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_update_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_3_ID}",
+        "reason": "Attempt to edit protected rule",
+        "edit": {"enabled": false}
+      },
+      "error_contains": ["UNIFI_TARGET_REFUSED"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "firewall:update-refuses-system-policy",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_update_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_SYSTEM_ID}",
+        "reason": "Attempt to edit system rule",
+        "edit": {"enabled": false}
+      },
+      "error_contains": ["UNIFI_TARGET_REFUSED"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "firewall:update-refuses-unsupported-controller-rule",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "controller_state": {
+        "policies": [
+          {
+            "id": "${POLICY_2_ID}",
+            "name": "Unsupported Rule",
+            "enabled": true,
+            "index": 10001,
+            "metadata": {"origin": "USER_DEFINED", "configurable": true},
+            "action": {"type": "ALLOW", "allowReturnTraffic": true},
+            "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+            "destination": {"zoneId": "${DEST_ZONE_ID}"},
+            "ipProtocolScope": {"ipVersion": "IPV4"},
+            "loggingEnabled": false,
+            "futureUnsupportedField": "nope"
+          }
+        ]
+      },
+      "tool": "unifi_firewall_update_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_2_ID}",
+        "reason": "Attempt to edit rule with unknown field",
+        "edit": {"name": "New Name"}
+      },
+      "error_contains": ["UNIFI_RULE_UNSUPPORTED"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "firewall:request-status",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_request_status",
+      "args": {"request_id": "${REQUEST_1_ID}"},
+      "expect": {
+        "request_id": "${REQUEST_1_ID}",
+        "status": "approved",
+        "execution_state": "succeeded",
+        "result": {
+          "state": "succeeded",
+          "code": "UNIFI_VERIFIED",
+          "observed_policy_id": "${POLICY_1_ID}",
+          "observed_list_id": null
+        }
+      }
+    },
+    {
+      "id": "firewall:bearer-auth-missing-token-refused",
+      "kind": "mcp_tool",
+      "profile": "approval-bearer-http",
+      "token": "none",
+      "tool": "unifi_firewall_request_status",
+      "args": {"request_id": "${REQUEST_1_ID}"},
+      "expect_http_status": 401
+    },
+    {
+      "id": "firewall:bearer-auth-read-token-tool-list",
+      "kind": "mcp_tool",
+      "profile": "approval-bearer-http",
+      "token": "read",
+      "expect_tools": {
+        "$exact": [
+          "unifi_active_clients",
+          "unifi_config_map",
+          "unifi_firewall_policies",
+          "unifi_trace_endpoint"
+        ]
+      }
+    },
+    {
+      "id": "firewall:bearer-auth-read-token-refused-for-approval",
+      "kind": "mcp_tool",
+      "profile": "approval-bearer-http",
+      "token": "read",
+      "tool": "unifi_firewall_request_status",
+      "args": {"request_id": "${REQUEST_1_ID}"},
+      "error_contains": ["Unknown tool"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "firewall:bearer-auth-request-token-allowed",
+      "kind": "mcp_tool",
+      "profile": "approval-bearer-http",
+      "token": "request",
+      "tool": "unifi_firewall_request_status",
+      "args": {"request_id": "${REQUEST_1_ID}"},
+      "expect": {
+        "request_id": "${REQUEST_1_ID}",
+        "status": "approved"
+      }
+    }
+  ]
+}

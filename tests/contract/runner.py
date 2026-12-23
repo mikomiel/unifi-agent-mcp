@@ -1,0 +1,1033 @@
+#!/usr/bin/env python3
+"""Language-neutral contract test runner for unifi-agent-mcp and its executor.
+
+Uses only the Python standard library. Exercises target binaries strictly
+through external boundaries: MCP stdio JSON-RPC, MCP streamable-http JSON-RPC,
+``GET /health``, the ``unifi-firewall-executor`` CLI, a synthetic HTTPS UniFi
+Integration API server, and a synthetic mTLS HTTPS ``privilege-broker`` server.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Self
+
+HERE = Path(__file__).resolve().parent
+CASES_DIR = HERE / "cases"
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from fakes import FakeBrokerServer, FakeUniFiServer
+from fixtures import (
+    API_KEY,
+    EXECUTOR_IDENTITY,
+    READ_TOKEN,
+    REQUEST_TOKEN,
+    TEMPLATE_VARS,
+    WRITE_KEY,
+    EphemeralPKI,
+    create_ephemeral_pki,
+)
+
+START_TIMEOUT_S = 15.0
+CALL_TIMEOUT_S = 15.0
+PROCESS_TIMEOUT_S = 20.0
+EXECUTOR_CAPABILITIES = "policy,reorder,traffic_list"
+
+
+class ContractFailure(AssertionError):
+    """Raised when a contract assertion fails."""
+
+
+_CASE_ERRORS = (
+    ContractFailure,
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    RuntimeError,
+    subprocess.SubprocessError,
+)
+
+
+def _default_cmd(binary_name: str, module_name: str) -> list[str]:
+    sibling = Path(sys.executable).resolve().parent / binary_name
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return [str(sibling)]
+    found = shutil.which(binary_name)
+    if found:
+        return [found]
+    return [
+        sys.executable,
+        "-c",
+        f"from {module_name} import main; raise SystemExit(main())",
+    ]
+
+
+def _resolve_cmd(
+    cli_value: str | None, env_name: str, binary_name: str, module_name: str
+) -> list[str]:
+    raw = cli_value or os.environ.get(env_name, "").strip()
+    if raw:
+        return shlex.split(raw)
+    return _default_cmd(binary_name, module_name)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _substitute(value: Any, extra: dict[str, str] | None = None) -> Any:
+    mapping = TEMPLATE_VARS if extra is None else {**TEMPLATE_VARS, **extra}
+    if isinstance(value, str):
+        return re.sub(
+            r"\$\{([A-Za-z0-9_]+)\}",
+            lambda m: mapping.get(m.group(1), m.group(0)),
+            value,
+        )
+    if isinstance(value, list):
+        return [_substitute(item, mapping) for item in value]
+    if isinstance(value, dict):
+        return {
+            _substitute(k, mapping): _substitute(v, mapping) for k, v in value.items()
+        }
+    return value
+
+
+def _contains_key_recursive(obj: Any, key: str) -> bool:
+    if isinstance(obj, dict):
+        if key in obj:
+            return True
+        return any(_contains_key_recursive(v, key) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_contains_key_recursive(item, key) for item in obj)
+    return False
+
+
+_ABSENT = object()
+
+
+def _check(want: Any, have: Any, at: str = "$") -> None:
+    if isinstance(want, dict) and len(want) == 1:
+        op, arg = next(iter(want.items()))
+        if op == "$exact":
+            if isinstance(arg, list):
+                if not isinstance(have, list) or len(have) != len(arg):
+                    raise ContractFailure(
+                        f"{at}: expected exact list len={len(arg)}, got {have!r}"
+                    )
+                for idx, (w, h) in enumerate(zip(arg, have, strict=True)):
+                    _check(w, h, f"{at}[{idx}]")
+                return
+            if isinstance(arg, dict):
+                if not isinstance(have, dict) or set(have.keys()) != set(arg.keys()):
+                    raise ContractFailure(
+                        f"{at}: expected exact keys {sorted(arg)}, got {have!r}"
+                    )
+                for k, v in arg.items():
+                    _check(v, have[k], f"{at}.{k}")
+                return
+            if have != arg or type(have) is not type(arg):
+                raise ContractFailure(f"{at}: expected exact {arg!r}, got {have!r}")
+            return
+        if op == "$any":
+            if have is _ABSENT or have is None:
+                raise ContractFailure(f"{at}: expected a non-null value, got {have!r}")
+            return
+        if op == "$absent":
+            if have is not _ABSENT:
+                raise ContractFailure(f"{at}: expected key absent, got {have!r}")
+            return
+        if op == "$length":
+            if not isinstance(have, (list, dict, str)) or len(have) != arg:
+                raise ContractFailure(
+                    f"{at}: expected length {arg}, got {have!r}"
+                )
+            return
+        if op == "$contains":
+            needles = arg if isinstance(arg, list) else [arg]
+            text = have if isinstance(have, str) else json.dumps(have)
+            for needle in needles:
+                if str(needle) not in text:
+                    raise ContractFailure(
+                        f"{at}: expected {text!r} to contain {needle!r}"
+                    )
+            return
+        if op == "$absent_keys_recursive":
+            for forbidden in arg:
+                if _contains_key_recursive(have, str(forbidden)):
+                    raise ContractFailure(
+                        f"{at}: forbidden key {forbidden!r} leaked in {have!r}"
+                    )
+            return
+
+    if isinstance(want, dict):
+        if not isinstance(have, dict):
+            raise ContractFailure(f"{at}: expected object, got {have!r}")
+        for k, v in want.items():
+            if k == "$absent_keys_recursive":
+                _check({k: v}, have, at)
+                continue
+            child = have.get(k, _ABSENT)
+            if isinstance(v, dict) and v == {"$absent": True}:
+                _check(v, child, f"{at}.{k}")
+            elif child is _ABSENT:
+                raise ContractFailure(f"{at}: missing key {k!r} in {list(have.keys())}")
+            else:
+                _check(v, child, f"{at}.{k}")
+        return
+
+    if isinstance(want, list):
+        if not isinstance(have, list):
+            raise ContractFailure(f"{at}: expected list, got {have!r}")
+        for idx, item in enumerate(want):
+            matched = False
+            for candidate in have:
+                try:
+                    _check(item, candidate, f"{at}[{idx}]")
+                    matched = True
+                    break
+                except ContractFailure:
+                    continue
+            if not matched:
+                raise ContractFailure(
+                    f"{at}: no element matched {item!r} in {have!r}"
+                )
+        return
+
+    if have != want or type(have) is not type(want):
+        raise ContractFailure(f"{at}: expected {want!r}, got {have!r}")
+
+
+def _extract_mcp_payload(response: dict[str, Any]) -> tuple[bool, Any, str]:
+    """Return ``(is_error, structured_or_parsed_data, text)`` from an MCP result."""
+    if "error" in response:
+        err = response["error"]
+        msg = err.get("message", "") if isinstance(err, dict) else str(err)
+        return True, err, msg
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return False, result, str(result)
+    is_error = bool(result.get("isError", False))
+    texts = [
+        item.get("text", "")
+        for item in result.get("content", [])
+        if isinstance(item, dict) and item.get("type") == "text"
+    ]
+    combined = "\n".join(texts)
+    if is_error:
+        return True, combined, combined
+    if "structuredContent" in result and result["structuredContent"] is not None:
+        return False, result["structuredContent"], combined
+    if combined:
+        try:
+            return False, json.loads(combined), combined
+        except ValueError:
+            return False, combined, combined
+    return False, result, combined
+
+
+def _parse_http_mcp_body(content_type: str, raw: bytes) -> dict[str, Any]:
+    text = raw.decode("utf-8", errors="replace")
+    if "text/event-stream" in content_type.lower():
+        last_data = ""
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                payload = line[5:].strip()
+                if payload:
+                    last_data = payload
+        if not last_data:
+            raise ContractFailure(f"empty SSE MCP response: {text!r}")
+        return json.loads(last_data)
+    return json.loads(text)
+
+
+class _StdioSession:
+    """Persistent MCP stdio session for one server profile."""
+
+    def __init__(self, cmd: list[str], env: dict[str, str]) -> None:
+        self._proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        self._next_id = 1
+        self._stderr_lines: list[str] = []
+        self._stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._stderr_thread.start()
+        self._initialize()
+
+    def _drain_stderr(self) -> None:
+        assert self._proc.stderr is not None
+        for line in self._proc.stderr:
+            self._stderr_lines.append(line)
+
+    def _send(self, message: dict[str, Any]) -> None:
+        assert self._proc.stdin is not None
+        self._proc.stdin.write(json.dumps(message) + "\n")
+        self._proc.stdin.flush()
+
+    def _read_response(self, expected_id: int) -> dict[str, Any]:
+        assert self._proc.stdout is not None
+        deadline = time.monotonic() + CALL_TIMEOUT_S
+        while time.monotonic() < deadline:
+            line = self._proc.stdout.readline()
+            if not line:
+                err = "".join(self._stderr_lines)
+                raise ContractFailure(
+                    f"stdio server exited early (code={self._proc.poll()}): {err}"
+                )
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if msg.get("id") == expected_id:
+                return msg
+        raise ContractFailure(f"timed out waiting for stdio response id={expected_id}")
+
+    def _initialize(self) -> None:
+        req_id = self._next_id
+        self._next_id += 1
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "contract-runner", "version": "1.0.0"},
+                },
+            }
+        )
+        resp = self._read_response(req_id)
+        if "error" in resp:
+            raise ContractFailure(f"stdio initialize failed: {resp['error']}")
+        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def list_tools(self) -> list[str]:
+        req_id = self._next_id
+        self._next_id += 1
+        self._send({"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": {}})
+        resp = self._read_response(req_id)
+        if "error" in resp:
+            raise ContractFailure(f"tools/list failed: {resp['error']}")
+        return sorted(
+            t["name"] for t in resp.get("result", {}).get("tools", []) if "name" in t
+        )
+
+    def call_tool(
+        self, name: str, arguments: dict[str, Any], *, token: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        del token
+        req_id = self._next_id
+        self._next_id += 1
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )
+        return 200, self._read_response(req_id)
+
+    def close(self) -> None:
+        if self._proc.poll() is None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait(timeout=2)
+
+
+class _HttpSession:
+    """Persistent MCP streamable-http session for one server profile."""
+
+    def __init__(self, cmd: list[str], env: dict[str, str], port: int) -> None:
+        self.port = port
+        self.base_url = f"http://127.0.0.1:{port}"
+        self._proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self._next_id = 1
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._wait_ready()
+
+    def _wait_ready(self) -> None:
+        deadline = time.monotonic() + START_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if self._proc.poll() is not None:
+                err = self._proc.stderr.read() if self._proc.stderr else ""
+                raise ContractFailure(
+                    f"HTTP server exited early (code={self._proc.returncode}): {err}"
+                )
+            try:
+                status, _ = self.http_request("GET", "/health")
+                if status == 200:
+                    return
+            except OSError:
+                time.sleep(0.05)
+        raise ContractFailure(f"HTTP server did not become ready on port {self.port}")
+
+    def http_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> tuple[int, tuple[str, bytes]]:
+        req = urllib.request.Request(
+            self.base_url + path,
+            method=method,
+            data=body,
+            headers=headers or {},
+        )
+        try:
+            with self._opener.open(req, timeout=CALL_TIMEOUT_S) as resp:
+                return resp.status, (
+                    resp.headers.get("Content-Type", ""),
+                    resp.read(),
+                )
+        except urllib.error.HTTPError as err:
+            return err.code, (
+                err.headers.get("Content-Type", "") if err.headers else "",
+                err.read(),
+            )
+
+    def _post_mcp(
+        self, payload: dict[str, Any], *, token: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        status, (ctype, raw) = self.http_request(
+            "POST",
+            "/mcp",
+            headers=headers,
+            body=json.dumps(payload).encode("utf-8"),
+        )
+        if status >= 400:
+            text = raw.decode("utf-8", errors="replace")
+            return status, {"error": {"code": status, "message": text}}
+        return status, _parse_http_mcp_body(ctype, raw)
+
+    def list_tools(self, *, token: str | None = None) -> list[str]:
+        req_id = self._next_id
+        self._next_id += 1
+        status, resp = self._post_mcp(
+            {"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": {}},
+            token=token,
+        )
+        if status != 200 or "error" in resp:
+            raise ContractFailure(f"HTTP tools/list failed ({status}): {resp}")
+        return sorted(
+            t["name"] for t in resp.get("result", {}).get("tools", []) if "name" in t
+        )
+
+    def call_tool(
+        self, name: str, arguments: dict[str, Any], *, token: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        req_id = self._next_id
+        self._next_id += 1
+        return self._post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+            token=token,
+        )
+
+    def close(self) -> None:
+        if self._proc.poll() is None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait(timeout=2)
+
+
+class ContractRunner:
+    """Orchestrates ephemeral PKI, fake servers, MCP profiles, and test execution."""
+
+    def __init__(self, server_cmd: list[str], executor_cmd: list[str]) -> None:
+        self.server_cmd = server_cmd
+        self.executor_cmd = executor_cmd
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="unifi-contract-")
+        self.pki: EphemeralPKI = create_ephemeral_pki(Path(self._tmpdir.name))
+        self.unifi = FakeUniFiServer(self.pki.controller_cert, self.pki.controller_key)
+        self.broker = FakeBrokerServer(
+            self.pki.broker_cert, self.pki.broker_key, self.pki.ca_cert
+        )
+        self._sessions: dict[str, _StdioSession | _HttpSession] = {}
+
+    def __enter__(self) -> Self:
+        self.unifi.start()
+        self.broker.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        for session in self._sessions.values():
+            session.close()
+        self._sessions.clear()
+        self.broker.stop()
+        self.unifi.stop()
+        self._tmpdir.cleanup()
+
+    def _base_env(self) -> dict[str, str]:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("UNIFI_") and k != "NOTIFY_SOCKET"
+        }
+        env["PYTHONUNBUFFERED"] = "1"
+        env["FASTMCP_SHOW_CLI_BANNER"] = "false"
+        env["FASTMCP_LOG_LEVEL"] = "ERROR"
+        return env
+
+    def _profile_env(self, profile: str) -> tuple[dict[str, str], int | None]:
+        env = self._base_env()
+        env["UNIFI_NETWORK_URL"] = self.unifi.base_url
+        env["UNIFI_NETWORK_API_KEY"] = API_KEY
+        env["UNIFI_NETWORK_PINNED_CERT_FILE"] = str(self.pki.controller_cert)
+        if profile == "readonly-stdio":
+            env["UNIFI_MCP_TRANSPORT"] = "stdio"
+            return env, None
+        if profile == "wrong-pin-stdio":
+            env["UNIFI_MCP_TRANSPORT"] = "stdio"
+            env["UNIFI_NETWORK_PINNED_CERT_FILE"] = str(self.pki.wrong_pin_cert)
+            return env, None
+        port = _free_port()
+        env["UNIFI_MCP_TRANSPORT"] = "streamable-http"
+        env["UNIFI_MCP_HOST"] = "127.0.0.1"
+        env["UNIFI_MCP_PORT"] = str(port)
+        if profile == "readonly-http":
+            return env, port
+        env["UNIFI_FIREWALL_SCOPE_FILE"] = str(self.pki.scope_file)
+        env["UNIFI_BROKER_URL"] = self.broker.base_url
+        env["UNIFI_BROKER_CA_FILE"] = str(self.pki.ca_cert)
+        env["UNIFI_BROKER_CLIENT_CERT_FILE"] = str(self.pki.client_cert)
+        env["UNIFI_BROKER_CLIENT_KEY_FILE"] = str(self.pki.client_key)
+        if profile == "approval-bearer-http":
+            env["UNIFI_MCP_READ_TOKEN_FILE"] = str(self.pki.read_token_file)
+            env["UNIFI_MCP_REQUEST_TOKEN_FILE"] = str(self.pki.request_token_file)
+            return env, port
+        if profile == "approval-isolated-http":
+            env["UNIFI_MCP_ISOLATED_APPROVAL"] = "1"
+            return env, port
+        raise ContractFailure(f"unknown server profile: {profile}")
+
+    def _get_session(self, profile: str) -> _StdioSession | _HttpSession:
+        session = self._sessions.get(profile)
+        if session is not None:
+            return session
+        env, port = self._profile_env(profile)
+        if port is None:
+            session = _StdioSession(self.server_cmd, env)
+        else:
+            session = _HttpSession(self.server_cmd, env, port)
+        self._sessions[profile] = session
+        return session
+
+    def _token_for(self, profile: str, token_kind: str | None) -> str | None:
+        if profile != "approval-bearer-http":
+            return None
+        kind = token_kind or "request"
+        if kind == "request":
+            return REQUEST_TOKEN
+        if kind == "read":
+            return READ_TOKEN
+        if kind == "none":
+            return None
+        raise ContractFailure(f"unknown token kind: {kind}")
+
+    def _run_mcp_tool(self, case: dict[str, Any]) -> None:
+        profile = case["profile"]
+        self.unifi.reset(
+            state_override=case.get("controller_state"),
+            faults=case.get("controller_faults"),
+        )
+        self.broker.reset(faults=case.get("broker_faults"))
+        session = self._get_session(profile)
+        token = self._token_for(profile, case.get("token"))
+
+        if "expect_tools" in case:
+            if isinstance(session, _HttpSession):
+                got_tools = session.list_tools(token=token)
+            else:
+                got_tools = session.list_tools()
+            _check(case["expect_tools"], got_tools, "$.tools")
+            return
+
+        http_status, response = session.call_tool(
+            case["tool"], case.get("args", {}), token=token
+        )
+        if "expect_http_status" in case:
+            if http_status != case["expect_http_status"]:
+                raise ContractFailure(
+                    f"expected HTTP {case['expect_http_status']}, got {http_status}: {response}"
+                )
+            if (
+                "broker_submitted_count" in case
+                and len(self.broker.submitted) != case["broker_submitted_count"]
+            ):
+                raise ContractFailure(
+                    f"expected {case['broker_submitted_count']} broker submits, "
+                    f"got {len(self.broker.submitted)}"
+                )
+            return
+
+        is_error, data, text = _extract_mcp_payload(response)
+        if "error_contains" in case:
+            if not is_error:
+                raise ContractFailure(
+                    f"expected tool error containing {case['error_contains']}, "
+                    f"but succeeded with {data!r}"
+                )
+            for needle in case["error_contains"]:
+                if needle not in text:
+                    raise ContractFailure(
+                        f"expected error text to contain {needle!r}, got {text!r}"
+                    )
+        else:
+            if is_error:
+                raise ContractFailure(f"unexpected tool error: {text}")
+            if "expect" in case:
+                _check(case["expect"], data, "$")
+
+        if (
+            "broker_submitted_count" in case
+            and len(self.broker.submitted) != case["broker_submitted_count"]
+        ):
+            raise ContractFailure(
+                f"expected {case['broker_submitted_count']} broker submits, "
+                f"got {len(self.broker.submitted)}"
+            )
+        if "expect_broker_submitted" in case:
+            if not self.broker.submitted:
+                raise ContractFailure("expected a proposal submitted to the broker")
+            _check(
+                case["expect_broker_submitted"],
+                self.broker.submitted[-1],
+                "$.broker_submitted",
+            )
+
+    def _run_http_health(self, case: dict[str, Any]) -> None:
+        session = self._get_session(case["profile"])
+        if not isinstance(session, _HttpSession):
+            raise ContractFailure("http_health requires an HTTP profile")
+        status, (_ctype, raw) = session.http_request("GET", "/health")
+        if status != 200:
+            raise ContractFailure(f"GET /health returned {status}: {raw!r}")
+        _check(case["expect"], json.loads(raw.decode("utf-8")), "$.health")
+        if "expect_post_status" in case:
+            post_status, _ = session.http_request("POST", "/health")
+            if post_status != case["expect_post_status"]:
+                raise ContractFailure(
+                    f"POST /health returned {post_status}, "
+                    f"expected {case['expect_post_status']}"
+                )
+
+    def _run_executor(self, case: dict[str, Any]) -> None:
+        unifi = FakeUniFiServer(self.pki.controller_cert, self.pki.controller_key)
+        broker = FakeBrokerServer(
+            self.pki.broker_cert, self.pki.broker_key, self.pki.ca_cert
+        )
+        unifi.start()
+        broker.start()
+        try:
+            unifi.reset(
+                state_override=case.get("controller_state"),
+                faults=case.get("controller_faults"),
+            )
+            now = int(time.time())
+            claims: dict[str, dict[str, Any]] = {}
+            for spec in case.get("claims", []):
+                rid = spec["request_id"]
+                claims[rid] = self.pki.build_claim(
+                    request_id=rid,
+                    proposal=spec["proposal"],
+                    executor_identity=spec.get(
+                        "executor_identity", EXECUTOR_IDENTITY
+                    ),
+                    issued_at=now + int(spec.get("issued_at_offset", -1)),
+                    expires_at=now + int(spec.get("expires_at_offset", 60)),
+                    schema=spec.get("schema", "unifi-firewall-approval.v1"),
+                    digest_override=spec.get("digest_override"),
+                    wrong_key=bool(spec.get("wrong_key", False)),
+                    corrupt_signature=bool(spec.get("corrupt_signature", False)),
+                )
+            recoveries = {
+                spec["request_id"]: spec["proposal"]
+                for spec in case.get("recoveries", [])
+            }
+            broker.reset(
+                faults=case.get("broker_faults"),
+                queue_ready=list(claims.keys()),
+                queue_recover=list(recoveries.keys()),
+                claims=claims,
+                recoveries=recoveries,
+            )
+
+            env = self._base_env()
+            env["UNIFI_BROKER_EXECUTOR_IDENTITY"] = EXECUTOR_IDENTITY
+            env["UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE"] = str(self.pki.signing_pub_ssh)
+            env["UNIFI_FIREWALL_SCOPE_FILE"] = str(self.pki.scope_file)
+            env["UNIFI_BROKER_URL"] = broker.base_url
+            env["UNIFI_BROKER_CA_FILE"] = str(self.pki.ca_cert)
+            env["UNIFI_BROKER_CLIENT_CERT_FILE"] = str(self.pki.client_cert)
+            env["UNIFI_BROKER_CLIENT_KEY_FILE"] = str(self.pki.client_key)
+            env["UNIFI_NETWORK_URL"] = unifi.base_url
+            env["UNIFI_NETWORK_WRITE_KEY"] = WRITE_KEY
+            env["UNIFI_NETWORK_PINNED_CERT_FILE"] = str(self.pki.controller_cert)
+
+            proc = subprocess.run(
+                self.executor_cmd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=PROCESS_TIMEOUT_S,
+                check=False,
+            )
+
+            expected_rc = case.get("expect_exit_code", 0)
+            if proc.returncode != expected_rc:
+                raise ContractFailure(
+                    f"executor exit={proc.returncode}, expected {expected_rc}; "
+                    f"stderr={proc.stderr!r}"
+                )
+            for needle in case.get("stderr_contains", []):
+                if needle not in proc.stderr:
+                    raise ContractFailure(
+                        f"expected stderr to contain {needle!r}, got {proc.stderr!r}"
+                    )
+            for forbidden in case.get("stderr_excludes", []):
+                if forbidden in proc.stderr:
+                    raise ContractFailure(
+                        f"stderr leaked forbidden string {forbidden!r}"
+                    )
+
+            if "expect_outcomes" in case:
+                events: list[dict[str, Any]] = []
+                for line in proc.stderr.splitlines():
+                    line = line.strip()
+                    if not line.startswith("{"):
+                        continue
+                    parsed = json.loads(line)
+                    if parsed.get("event") == "unifi.executor.outcome":
+                        events.append(parsed)
+                _check(case["expect_outcomes"], events, "$.stderr_outcomes")
+
+            if "expect_reported" in case:
+                actual = [
+                    {"request_id": rid, "outcome": outcome}
+                    for rid, outcome in broker.reported
+                ]
+                _check(case["expect_reported"], actual, "$.broker_reported")
+
+            if case.get("check_capability_header"):
+                cap_paths = [
+                    (method, path, headers.get("x-unifi-executor-capabilities"))
+                    for method, path, headers, _ in broker.requests
+                    if path == "/v1/unifi/work" or path.endswith(("/claim", "/recovery"))
+                ]
+                if not cap_paths:
+                    raise ContractFailure("no capability-bearing broker calls recorded")
+                for method, path, cap in cap_paths:
+                    if cap != EXECUTOR_CAPABILITIES:
+                        raise ContractFailure(
+                            f"{method} {path} sent capability header {cap!r}, "
+                            f"expected {EXECUTOR_CAPABILITIES!r}"
+                        )
+
+            if "expect_controller_writes" in case:
+                writes = [
+                    [method, path]
+                    for method, path, _q, _b in unifi.requests
+                    if method != "GET"
+                ]
+                _check(case["expect_controller_writes"], writes, "$.controller_writes")
+        finally:
+            broker.stop()
+            unifi.stop()
+
+    def _run_startup_refusal(self, case: dict[str, Any]) -> None:
+        env = self._base_env()
+        file_map = {
+            "SCOPE_FILE": str(self.pki.scope_file),
+            "EMPTY_FILE": str(self.pki.empty_file),
+            "MISSING_FILE": str(self.pki.root / "does-not-exist.key"),
+            "READ_TOKEN_FILE": str(self.pki.read_token_file),
+            "REQUEST_TOKEN_FILE": str(self.pki.request_token_file),
+            "API_KEY_FILE": str(self.pki.api_key_file),
+            "WRITE_KEY_FILE": str(self.pki.write_key_file),
+            "SIGNING_PUB_FILE": str(self.pki.signing_pub_ssh),
+            "CONTROLLER_CERT": str(self.pki.controller_cert),
+            "CA_CERT": str(self.pki.ca_cert),
+            "CLIENT_CERT": str(self.pki.client_cert),
+            "CLIENT_KEY": str(self.pki.client_key),
+            "API_KEY": API_KEY,
+            "READ_TOKEN": READ_TOKEN,
+            "REQUEST_TOKEN": REQUEST_TOKEN,
+            "WRITE_KEY": WRITE_KEY,
+        }
+        raw_env = _substitute(case.get("env", {}), file_map)
+        for k, v in raw_env.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = str(v)
+
+        cmd = (
+            self.executor_cmd
+            if case.get("target") == "executor"
+            else self.server_cmd
+        )
+        proc = subprocess.run(
+            cmd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=PROCESS_TIMEOUT_S,
+            check=False,
+        )
+        expected_rc = case.get("expect_exit_code", 2)
+        if proc.returncode != expected_rc:
+            raise ContractFailure(
+                f"expected exit {expected_rc}, got {proc.returncode}; "
+                f"stderr={proc.stderr!r}"
+            )
+        for needle in _substitute(case.get("stderr_contains", []), file_map):
+            if needle not in proc.stderr:
+                raise ContractFailure(
+                    f"expected stderr to contain {needle!r}, got {proc.stderr!r}"
+                )
+        for forbidden in _substitute(case.get("stderr_excludes", []), file_map):
+            if forbidden in proc.stderr:
+                raise ContractFailure(
+                    f"stderr leaked forbidden string {forbidden!r}"
+                )
+
+    def _prestart_profiles(self, profiles: list[str]) -> None:
+        missing = [p for p in dict.fromkeys(profiles) if p not in self._sessions]
+        if not missing:
+            return
+
+        def _start_one(profile: str) -> tuple[str, _StdioSession | _HttpSession]:
+            env, port = self._profile_env(profile)
+            if port is None:
+                return profile, _StdioSession(self.server_cmd, env)
+            return profile, _HttpSession(self.server_cmd, env, port)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(missing)) as pool:
+            for profile, session in pool.map(_start_one, missing):
+                self._sessions[profile] = session
+
+    def run_cases(self, cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        indexed_results: dict[int, dict[str, Any]] = {}
+        mcp_cases: list[tuple[int, dict[str, Any]]] = []
+        isolated_cases: list[tuple[int, dict[str, Any]]] = []
+        for idx, case in enumerate(cases):
+            if case["kind"] in ("startup_refusal", "executor"):
+                isolated_cases.append((idx, case))
+            else:
+                mcp_cases.append((idx, case))
+
+        def _exec_isolated(
+            item: tuple[int, dict[str, Any]],
+        ) -> tuple[int, dict[str, Any]]:
+            idx, case = item
+            t0 = time.monotonic()
+            try:
+                if case["kind"] == "executor":
+                    self._run_executor(case)
+                elif case["kind"] == "startup_refusal":
+                    self._run_startup_refusal(case)
+                else:
+                    raise ContractFailure(f"unknown case kind: {case['kind']}")
+                return idx, {
+                    "id": case["id"],
+                    "status": "PASS",
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+                }
+            except _CASE_ERRORS as exc:
+                return idx, {
+                    "id": case["id"],
+                    "status": "FAIL",
+                    "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+                    "error": str(exc),
+                }
+
+        workers = min(24, max(4, os.cpu_count() or 4))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            isolated_futures = [
+                pool.submit(_exec_isolated, item) for item in isolated_cases
+            ]
+
+            needed_profiles = [
+                c["profile"] for _, c in mcp_cases if "profile" in c
+            ]
+            self._prestart_profiles(needed_profiles)
+
+            for idx, case in sorted(
+                mcp_cases, key=lambda item: item[1].get("profile", "")
+            ):
+                t0 = time.monotonic()
+                try:
+                    if case["kind"] == "mcp_tool":
+                        self._run_mcp_tool(case)
+                    elif case["kind"] == "http_health":
+                        self._run_http_health(case)
+                    else:
+                        raise ContractFailure(f"unknown case kind: {case['kind']}")
+                    indexed_results[idx] = {
+                        "id": case["id"],
+                        "status": "PASS",
+                        "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+                    }
+                except _CASE_ERRORS as exc:
+                    indexed_results[idx] = {
+                        "id": case["id"],
+                        "status": "FAIL",
+                        "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+                        "error": str(exc),
+                    }
+
+            for session in self._sessions.values():
+                session.close()
+            self._sessions.clear()
+
+            for future in concurrent.futures.as_completed(isolated_futures):
+                idx, res = future.result()
+                indexed_results[idx] = res
+
+        return [indexed_results[i] for i in range(len(cases))]
+
+
+def load_cases(pattern: str | None = None) -> list[dict[str, Any]]:
+    """Load and template-substitute all JSON cases under ``tests/contract/cases``."""
+    compiled = re.compile(pattern) if pattern else None
+    loaded: list[dict[str, Any]] = []
+    for path in sorted(CASES_DIR.glob("*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for raw in payload.get("cases", []):
+            case = _substitute(raw)
+            if compiled and not compiled.search(case["id"]):
+                continue
+            loaded.append(case)
+    return loaded
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="runner.py",
+        description="Run language-neutral contract tests against unifi-agent-mcp.",
+    )
+    parser.add_argument(
+        "--server-cmd",
+        help="Command to launch unifi-agent-mcp (env: UNIFI_CONTRACT_SERVER_CMD)",
+    )
+    parser.add_argument(
+        "--executor-cmd",
+        help="Command to launch unifi-firewall-executor (env: UNIFI_CONTRACT_EXECUTOR_CMD)",
+    )
+    parser.add_argument("--only", help="Regex filter matched against case IDs")
+    parser.add_argument("--list", action="store_true", help="List cases and exit")
+    parser.add_argument("--json", action="store_true", help="Emit JSON report")
+    args = parser.parse_args(argv)
+
+    cases = load_cases(args.only)
+    if args.list:
+        for case in cases:
+            print(f"{case['id']} ({case['kind']})")
+        return 0
+    if not cases:
+        print("no contract cases matched", file=sys.stderr)
+        return 2
+
+    server_cmd = _resolve_cmd(
+        args.server_cmd,
+        "UNIFI_CONTRACT_SERVER_CMD",
+        "unifi-agent-mcp",
+        "unifi_agent_mcp.server",
+    )
+    executor_cmd = _resolve_cmd(
+        args.executor_cmd,
+        "UNIFI_CONTRACT_EXECUTOR_CMD",
+        "unifi-firewall-executor",
+        "unifi_agent_mcp.executor",
+    )
+
+    started = time.monotonic()
+    with ContractRunner(server_cmd, executor_cmd) as runner:
+        results = runner.run_cases(cases)
+    elapsed = time.monotonic() - started
+    passed = sum(1 for r in results if r["status"] == "PASS")
+    failed = len(results) - passed
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "passed": passed,
+                    "failed": failed,
+                    "total": len(results),
+                    "elapsed_s": round(elapsed, 3),
+                    "results": results,
+                },
+                indent=2,
+            )
+        )
+    else:
+        for res in results:
+            suffix = f" - {res['error']}" if res["status"] == "FAIL" else ""
+            print(
+                f"{res['status']} {res['id']} ({res['elapsed_ms']:.0f}ms){suffix}"
+            )
+        print(
+            f"\nContract suite: {passed}/{len(results)} passed, "
+            f"{failed} failed in {elapsed:.2f}s"
+        )
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
