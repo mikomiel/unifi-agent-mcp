@@ -39,30 +39,36 @@
         }
       ],
       "expect_exit_code": 0,
-      "expect_controller_writes": [
-        ["POST", "/v1/sites/${SITE_ID}/firewall/policies"]
-      ],
-      "expect_reported": [
-        {
-          "request_id": "${REQUEST_1_ID}",
-          "outcome": {
+      "expect_controller_writes": {
+        "$exact": [
+          ["POST", "/v1/sites/${SITE_ID}/firewall/policies"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "succeeded",
+              "code": "UNIFI_VERIFIED",
+              "observed_policy_id": "${NEW_POLICY_ID}"
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "create",
             "state": "succeeded",
             "code": "UNIFI_VERIFIED",
             "observed_policy_id": "${NEW_POLICY_ID}"
           }
-        }
-      ],
-      "expect_outcomes": [
-        {
-          "event": "unifi.executor.outcome",
-          "phase": "execute",
-          "request_id": "${REQUEST_1_ID}",
-          "operation": "create",
-          "state": "succeeded",
-          "code": "UNIFI_VERIFIED",
-          "observed_policy_id": "${NEW_POLICY_ID}"
-        }
-      ]
+        ]
+      }
     },
     {
       "id": "executor:update-policy-rejects-non-default-report-flow-false",
@@ -115,27 +121,31 @@
         }
       ],
       "expect_exit_code": 0,
-      "expect_reported": [
-        {
-          "request_id": "${REQUEST_1_ID}",
-          "outcome": {
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "uncertain",
+              "code": "UNIFI_READBACK_UNVERIFIED",
+              "observed_policy_id": "${POLICY_2_ID}"
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "update",
             "state": "uncertain",
             "code": "UNIFI_READBACK_UNVERIFIED",
             "observed_policy_id": "${POLICY_2_ID}"
           }
-        }
-      ],
-      "expect_outcomes": [
-        {
-          "event": "unifi.executor.outcome",
-          "phase": "execute",
-          "request_id": "${REQUEST_1_ID}",
-          "operation": "update",
-          "state": "uncertain",
-          "code": "UNIFI_READBACK_UNVERIFIED",
-          "observed_policy_id": "${POLICY_2_ID}"
-        }
-      ]
+        ]
+      }
     },
     {
       "id": "executor:delete-policy-verified",
@@ -178,30 +188,36 @@
         }
       ],
       "expect_exit_code": 0,
-      "expect_controller_writes": [
-        ["DELETE", "/v1/sites/${SITE_ID}/firewall/policies/${POLICY_2_ID}"]
-      ],
-      "expect_reported": [
-        {
-          "request_id": "${REQUEST_1_ID}",
-          "outcome": {
+      "expect_controller_writes": {
+        "$exact": [
+          ["DELETE", "/v1/sites/${SITE_ID}/firewall/policies/${POLICY_2_ID}"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "succeeded",
+              "code": "UNIFI_VERIFIED",
+              "observed_policy_id": "${POLICY_2_ID}"
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "delete",
             "state": "succeeded",
             "code": "UNIFI_VERIFIED",
             "observed_policy_id": "${POLICY_2_ID}"
           }
-        }
-      ],
-      "expect_outcomes": [
-        {
-          "event": "unifi.executor.outcome",
-          "phase": "execute",
-          "request_id": "${REQUEST_1_ID}",
-          "operation": "delete",
-          "state": "succeeded",
-          "code": "UNIFI_VERIFIED",
-          "observed_policy_id": "${POLICY_2_ID}"
-        }
-      ]
+        ]
+      }
     },
     {
       "id": "executor:reorder-policies-verified",
@@ -237,30 +253,36 @@
         }
       ],
       "expect_exit_code": 0,
-      "expect_controller_writes": [
-        ["PUT", "/v1/sites/${SITE_ID}/firewall/policies/ordering"]
-      ],
-      "expect_reported": [
-        {
-          "request_id": "${REQUEST_1_ID}",
-          "outcome": {
-            "$exact": {
-              "state": "succeeded",
-              "code": "UNIFI_VERIFIED"
+      "expect_controller_writes": {
+        "$exact": [
+          ["PUT", "/v1/sites/${SITE_ID}/firewall/policies/ordering"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "$exact": {
+                "state": "succeeded",
+                "code": "UNIFI_VERIFIED"
+              }
             }
           }
-        }
-      ],
-      "expect_outcomes": [
-        {
-          "event": "unifi.executor.outcome",
-          "phase": "execute",
-          "request_id": "${REQUEST_1_ID}",
-          "operation": "reorder",
-          "state": "succeeded",
-          "code": "UNIFI_VERIFIED"
-        }
-      ]
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "reorder",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED"
+          }
+        ]
+      }
     },
     {
       "id": "executor:traffic-list-create-verified",
@@ -283,32 +305,38 @@
         }
       ],
       "expect_exit_code": 0,
-      "expect_controller_writes": [
-        ["POST", "/v1/sites/${SITE_ID}/traffic-matching-lists"]
-      ],
-      "expect_reported": [
-        {
-          "request_id": "${REQUEST_1_ID}",
-          "outcome": {
-            "$exact": {
-              "state": "succeeded",
-              "code": "UNIFI_VERIFIED",
-              "observed_list_id": "${NEW_LIST_ID}"
+      "expect_controller_writes": {
+        "$exact": [
+          ["POST", "/v1/sites/${SITE_ID}/traffic-matching-lists"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "$exact": {
+                "state": "succeeded",
+                "code": "UNIFI_VERIFIED",
+                "observed_list_id": "${NEW_LIST_ID}"
+              }
             }
           }
-        }
-      ],
-      "expect_outcomes": [
-        {
-          "event": "unifi.executor.outcome",
-          "phase": "execute",
-          "request_id": "${REQUEST_1_ID}",
-          "operation": "traffic_list_create",
-          "state": "succeeded",
-          "code": "UNIFI_VERIFIED",
-          "observed_list_id": "${NEW_LIST_ID}"
-        }
-      ]
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "traffic_list_create",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "observed_list_id": "${NEW_LIST_ID}"
+          }
+        ]
+      }
     },
     {
       "id": "executor:traffic-list-delete-verified",
@@ -336,21 +364,25 @@
         }
       ],
       "expect_exit_code": 0,
-      "expect_controller_writes": [
-        ["DELETE", "/v1/sites/${SITE_ID}/traffic-matching-lists/${LIST_ID}"]
-      ],
-      "expect_reported": [
-        {
-          "request_id": "${REQUEST_1_ID}",
-          "outcome": {
-            "$exact": {
-              "state": "succeeded",
-              "code": "UNIFI_VERIFIED",
-              "observed_list_id": "${LIST_ID}"
+      "expect_controller_writes": {
+        "$exact": [
+          ["DELETE", "/v1/sites/${SITE_ID}/traffic-matching-lists/${LIST_ID}"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "$exact": {
+                "state": "succeeded",
+                "code": "UNIFI_VERIFIED",
+                "observed_list_id": "${LIST_ID}"
+              }
             }
           }
-        }
-      ]
+        ]
+      }
     },
     {
       "id": "executor:refuses-corrupt-ed25519-signature",
@@ -561,26 +593,30 @@
       ],
       "expect_exit_code": 0,
       "expect_controller_writes": {"$exact": []},
-      "expect_reported": [
-        {
-          "request_id": "${REQUEST_1_ID}",
-          "outcome": {
-            "state": "refused",
-            "code": "UNIFI_POLICY_CHANGED",
-            "observed_policy_id": null
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "refused",
+              "code": "UNIFI_POLICY_CHANGED",
+              "observed_policy_id": null
+            }
           }
-        }
-      ],
-      "expect_outcomes": [
-        {
-          "event": "unifi.executor.outcome",
-          "phase": "execute",
-          "request_id": "${REQUEST_1_ID}",
-          "operation": "update",
-          "state": "refused",
-          "code": "UNIFI_POLICY_CHANGED"
-        }
-      ]
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "update",
+            "state": "refused",
+            "code": "UNIFI_POLICY_CHANGED"
+          }
+        ]
+      }
     },
     {
       "id": "executor:uncertain-when-write-ignored-on-readback",
@@ -624,16 +660,18 @@
         }
       ],
       "expect_exit_code": 0,
-      "expect_reported": [
-        {
-          "request_id": "${REQUEST_1_ID}",
-          "outcome": {
-            "state": "uncertain",
-            "code": "UNIFI_READBACK_UNVERIFIED",
-            "observed_policy_id": "${POLICY_2_ID}"
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "uncertain",
+              "code": "UNIFI_READBACK_UNVERIFIED",
+              "observed_policy_id": "${POLICY_2_ID}"
+            }
           }
-        }
-      ]
+        ]
+      }
     },
     {
       "id": "executor:recovery-reconciles-without-writing",
@@ -685,27 +723,31 @@
       ],
       "expect_exit_code": 0,
       "expect_controller_writes": {"$exact": []},
-      "expect_reported": [
-        {
-          "request_id": "${REQUEST_2_ID}",
-          "outcome": {
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_2_ID}",
+            "outcome": {
+              "state": "succeeded",
+              "code": "UNIFI_VERIFIED",
+              "observed_policy_id": "${POLICY_2_ID}"
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "reconcile",
+            "request_id": "${REQUEST_2_ID}",
+            "operation": "delete",
             "state": "succeeded",
             "code": "UNIFI_VERIFIED",
             "observed_policy_id": "${POLICY_2_ID}"
           }
-        }
-      ],
-      "expect_outcomes": [
-        {
-          "event": "unifi.executor.outcome",
-          "phase": "reconcile",
-          "request_id": "${REQUEST_2_ID}",
-          "operation": "delete",
-          "state": "succeeded",
-          "code": "UNIFI_VERIFIED",
-          "observed_policy_id": "${POLICY_2_ID}"
-        }
-      ]
+        ]
+      }
     }
   ]
 }

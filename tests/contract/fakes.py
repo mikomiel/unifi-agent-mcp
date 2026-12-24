@@ -17,25 +17,46 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from fixtures import (
-    CLIENT_ID,
-    DEST_ZONE_ID,
-    DEVICE_ID,
-    LIST_ID,
-    NETWORK_ID,
-    NEW_LIST_ID,
-    NEW_POLICY_ID,
-    OTHER_CLIENT_ID,
-    OTHER_NETWORK_ID,
-    OTHER_ZONE_ID,
-    POLICY_1_ID,
-    POLICY_2_ID,
-    POLICY_3_ID,
-    POLICY_SYSTEM_ID,
-    REQUEST_1_ID,
-    SITE_ID,
-    SOURCE_ZONE_ID,
-)
+try:
+    from .fixtures import (
+        CLIENT_ID,
+        DEST_ZONE_ID,
+        DEVICE_ID,
+        LIST_ID,
+        NETWORK_ID,
+        NEW_LIST_ID,
+        NEW_POLICY_ID,
+        OTHER_CLIENT_ID,
+        OTHER_NETWORK_ID,
+        OTHER_ZONE_ID,
+        POLICY_1_ID,
+        POLICY_2_ID,
+        POLICY_3_ID,
+        POLICY_SYSTEM_ID,
+        REQUEST_1_ID,
+        SITE_ID,
+        SOURCE_ZONE_ID,
+    )
+except ImportError:
+    from fixtures import (
+        CLIENT_ID,
+        DEST_ZONE_ID,
+        DEVICE_ID,
+        LIST_ID,
+        NETWORK_ID,
+        NEW_LIST_ID,
+        NEW_POLICY_ID,
+        OTHER_CLIENT_ID,
+        OTHER_NETWORK_ID,
+        OTHER_ZONE_ID,
+        POLICY_1_ID,
+        POLICY_2_ID,
+        POLICY_3_ID,
+        POLICY_SYSTEM_ID,
+        REQUEST_1_ID,
+        SITE_ID,
+        SOURCE_ZONE_ID,
+    )
 
 
 def default_policy(
@@ -334,6 +355,7 @@ class FakeUniFiServer:
 
         self._server = _QuietHTTPServer(("127.0.0.1", 0), Handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(cert_file), str(key_file))
         self._server.socket = context.wrap_socket(
             self._server.socket, server_side=True
@@ -700,6 +722,7 @@ class FakeBrokerServer:
 
         self._server = _QuietHTTPServer(("127.0.0.1", 0), Handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(cert_file), str(key_file))
         context.load_verify_locations(cafile=str(ca_cert))
         context.verify_mode = ssl.CERT_REQUIRED

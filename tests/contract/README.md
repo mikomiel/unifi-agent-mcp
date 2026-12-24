@@ -5,8 +5,9 @@ external boundaries: MCP stdio JSON-RPC, MCP streamable-http JSON-RPC,
 `GET /health`, the executor CLI, a synthetic HTTPS UniFi Integration API server,
 and a synthetic mTLS HTTPS `privilege-broker` server.
 
-Both Python v0.5.1 and future Go v1 binaries run the exact same JSON cases under
-`tests/contract/cases/` without changing the suite.
+This suite locks the `v0.5.1` external contract baseline so the Go v1 migration
+can verify parity across every existing boundary and extend the declarative JSON
+cases when new v1 tools, Mode 3 flags, and `#48` behavior land.
 
 ## Layout
 
@@ -25,7 +26,10 @@ Both Python v0.5.1 and future Go v1 binaries run the exact same JSON cases under
 
 ## Requirements
 
-- Python 3.12+ (runner, fakes, and fixtures use only the standard library)
+- Python 3.12+ (runner, fakes, and fixtures use only the standard library;
+  testing the Python target requires its environment via `uv run`, while
+  standalone Go binaries can be tested directly with `--server-cmd` and
+  `--executor-cmd`)
 - `openssl` on `PATH` (used at runtime to generate ephemeral TLS certificates
   and Ed25519 signing keys inside a temporary directory; no private keys are
   committed to Git)
@@ -33,8 +37,8 @@ Both Python v0.5.1 and future Go v1 binaries run the exact same JSON cases under
 ## Running
 
 ```bash
-# Default: resolves unifi-agent-mcp and unifi-firewall-executor from the active Python environment
-python3 tests/contract/runner.py
+# Default: resolves unifi-agent-mcp and unifi-firewall-executor from the active uv environment
+uv run python tests/contract/runner.py
 
 # Target alternate binaries (for example, Go v1 builds)
 python3 tests/contract/runner.py \
@@ -77,7 +81,7 @@ Every JSON file under `cases/` contains `{"cases": [...]}`. Each case defines:
 - `token`: for `approval-bearer-http`, `"request"` (default) or `"read"` or `"none"`
 - `controller_faults`, `controller_state`: optional fault injection / state overrides for the synthetic UniFi controller
 - `broker_faults`: optional fault injection for the synthetic `privilege-broker`
-- `expect` / `error_contains`: assertions using structural matching (`$exact`, `$contains`, `$absent`, `$any`, `$length`, `$absent_keys_recursive`)
+- `expect` / `error_contains`: assertions using structural matching (`$exact`, `$contains`, `$absent`, `$any`, `$length`, `$absent_keys_recursive`). Plain JSON objects check declared keys as a subset and plain JSON arrays assert that each expected item matches at least one returned item; wrap arrays or objects in `{"$exact": ...}` (as used for tool lists, controller writes, broker reports, and executor outcomes) to require exact length and membership.
 
 `${NAME}` placeholders inside JSON values resolve to the synthetic UUIDs and
 identifiers defined in `fixtures.TEMPLATE_VARS`.

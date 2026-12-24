@@ -47,7 +47,7 @@ REQUEST_2_ID = "a5000000-0000-4000-8000-000000000002"
 EXECUTOR_IDENTITY = "contract-executor"
 READ_TOKEN = "contract-read-value-" + "r" * 32
 REQUEST_TOKEN = "contract-request-value-" + "q" * 32
-API_KEY = "contract-unifi-api-key"
+CONTROLLER_INSPECT_VALUE = "contract-unifi-inspect-fixture"
 WRITE_KEY = "contract-unifi-write-key"
 
 DEFAULT_SCOPE: dict[str, Any] = {
@@ -251,7 +251,7 @@ class EphemeralPKI:
     alt_signing_priv_pem: Path
     scope_file: Path
     empty_file: Path
-    api_key_file: Path
+    inspect_value_file: Path
     write_key_file: Path
     read_token_file: Path
     request_token_file: Path
@@ -370,8 +370,8 @@ def create_ephemeral_pki(base_dir: Path) -> EphemeralPKI:
     empty_file = base_dir / "empty.pem"
     empty_file.write_text("\n", encoding="utf-8")
 
-    api_key_file = base_dir / "api.key"
-    api_key_file.write_text(API_KEY + "\n", encoding="utf-8")
+    inspect_value_file = base_dir / "inspect.txt"
+    inspect_value_file.write_text(CONTROLLER_INSPECT_VALUE + "\n", encoding="utf-8")
 
     write_key_file = base_dir / "write.key"
     write_key_file.write_text(WRITE_KEY + "\n", encoding="utf-8")
@@ -397,7 +397,7 @@ def create_ephemeral_pki(base_dir: Path) -> EphemeralPKI:
         alt_signing_priv_pem=alt_signing_priv_pem,
         scope_file=scope_file,
         empty_file=empty_file,
-        api_key_file=api_key_file,
+        inspect_value_file=inspect_value_file,
         write_key_file=write_key_file,
         read_token_file=read_token_file,
         request_token_file=request_token_file,

@@ -13,6 +13,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -27,22 +28,33 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Self
 
+try:
+    from .fakes import FakeBrokerServer, FakeUniFiServer
+    from .fixtures import (
+        CONTROLLER_INSPECT_VALUE,
+        EXECUTOR_IDENTITY,
+        READ_TOKEN,
+        REQUEST_TOKEN,
+        TEMPLATE_VARS,
+        WRITE_KEY,
+        EphemeralPKI,
+        create_ephemeral_pki,
+    )
+except ImportError:
+    from fakes import FakeBrokerServer, FakeUniFiServer
+    from fixtures import (
+        CONTROLLER_INSPECT_VALUE,
+        EXECUTOR_IDENTITY,
+        READ_TOKEN,
+        REQUEST_TOKEN,
+        TEMPLATE_VARS,
+        WRITE_KEY,
+        EphemeralPKI,
+        create_ephemeral_pki,
+    )
+
 HERE = Path(__file__).resolve().parent
 CASES_DIR = HERE / "cases"
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
-
-from fakes import FakeBrokerServer, FakeUniFiServer
-from fixtures import (
-    API_KEY,
-    EXECUTOR_IDENTITY,
-    READ_TOKEN,
-    REQUEST_TOKEN,
-    TEMPLATE_VARS,
-    WRITE_KEY,
-    EphemeralPKI,
-    create_ephemeral_pki,
-)
 
 START_TIMEOUT_S = 15.0
 CALL_TIMEOUT_S = 15.0
@@ -66,9 +78,13 @@ _CASE_ERRORS = (
 
 
 def _default_cmd(binary_name: str, module_name: str) -> list[str]:
-    sibling = Path(sys.executable).resolve().parent / binary_name
-    if sibling.is_file() and os.access(sibling, os.X_OK):
-        return [str(sibling)]
+    for candidate_dir in (
+        Path(sys.executable).parent,
+        Path(sys.executable).resolve().parent,
+    ):
+        sibling = candidate_dir / binary_name
+        if sibling.is_file() and os.access(sibling, os.X_OK):
+            return [str(sibling)]
     found = shutil.which(binary_name)
     if found:
         return [found]
@@ -274,8 +290,11 @@ class _StdioSession:
         )
         self._next_id = 1
         self._stderr_lines: list[str] = []
+        self._stdout_queue: queue.Queue[str | None] = queue.Queue()
         self._stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._stdout_thread = threading.Thread(target=self._drain_stdout, daemon=True)
         self._stderr_thread.start()
+        self._stdout_thread.start()
         self._initialize()
 
     def _drain_stderr(self) -> None:
@@ -283,17 +302,30 @@ class _StdioSession:
         for line in self._proc.stderr:
             self._stderr_lines.append(line)
 
+    def _drain_stdout(self) -> None:
+        assert self._proc.stdout is not None
+        try:
+            for line in self._proc.stdout:
+                self._stdout_queue.put(line)
+        finally:
+            self._stdout_queue.put(None)
+
     def _send(self, message: dict[str, Any]) -> None:
         assert self._proc.stdin is not None
         self._proc.stdin.write(json.dumps(message) + "\n")
         self._proc.stdin.flush()
 
     def _read_response(self, expected_id: int) -> dict[str, Any]:
-        assert self._proc.stdout is not None
         deadline = time.monotonic() + CALL_TIMEOUT_S
-        while time.monotonic() < deadline:
-            line = self._proc.stdout.readline()
-            if not line:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                line = self._stdout_queue.get(timeout=remaining)
+            except queue.Empty:
+                break
+            if line is None:
                 err = "".join(self._stderr_lines)
                 raise ContractFailure(
                     f"stdio server exited early (code={self._proc.poll()}): {err}"
@@ -525,7 +557,7 @@ class ContractRunner:
     def _profile_env(self, profile: str) -> tuple[dict[str, str], int | None]:
         env = self._base_env()
         env["UNIFI_NETWORK_URL"] = self.unifi.base_url
-        env["UNIFI_NETWORK_API_KEY"] = API_KEY
+        env["UNIFI_NETWORK_API_KEY"] = CONTROLLER_INSPECT_VALUE
         env["UNIFI_NETWORK_PINNED_CERT_FILE"] = str(self.pki.controller_cert)
         if profile == "readonly-stdio":
             env["UNIFI_MCP_TRANSPORT"] = "stdio"
@@ -796,14 +828,14 @@ class ContractRunner:
             "MISSING_FILE": str(self.pki.root / "does-not-exist.key"),
             "READ_TOKEN_FILE": str(self.pki.read_token_file),
             "REQUEST_TOKEN_FILE": str(self.pki.request_token_file),
-            "API_KEY_FILE": str(self.pki.api_key_file),
+            "API_KEY_FILE": str(self.pki.inspect_value_file),
             "WRITE_KEY_FILE": str(self.pki.write_key_file),
             "SIGNING_PUB_FILE": str(self.pki.signing_pub_ssh),
             "CONTROLLER_CERT": str(self.pki.controller_cert),
             "CA_CERT": str(self.pki.ca_cert),
             "CLIENT_CERT": str(self.pki.client_cert),
             "CLIENT_KEY": str(self.pki.client_key),
-            "API_KEY": API_KEY,
+            "API_KEY": CONTROLLER_INSPECT_VALUE,
             "READ_TOKEN": READ_TOKEN,
             "REQUEST_TOKEN": REQUEST_TOKEN,
             "WRITE_KEY": WRITE_KEY,
@@ -857,9 +889,22 @@ class ContractRunner:
                 return profile, _StdioSession(self.server_cmd, env)
             return profile, _HttpSession(self.server_cmd, env, port)
 
+        started: dict[str, _StdioSession | _HttpSession] = {}
+        first_error: Exception | None = None
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(missing)) as pool:
-            for profile, session in pool.map(_start_one, missing):
-                self._sessions[profile] = session
+            futures = [pool.submit(_start_one, profile) for profile in missing]
+            for future in concurrent.futures.as_completed(futures):
+                try:
+                    profile, session = future.result()
+                    started[profile] = session
+                except _CASE_ERRORS as exc:
+                    if first_error is None:
+                        first_error = exc
+        if first_error is not None:
+            for session in started.values():
+                session.close()
+            raise first_error
+        self._sessions.update(started)
 
     def run_cases(self, cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
         indexed_results: dict[int, dict[str, Any]] = {}
