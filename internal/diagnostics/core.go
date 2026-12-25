@@ -299,7 +299,8 @@ func BuildActiveClients(ctx context.Context, api API, query, networkID string, o
 		selected = matching[offset:end]
 	}
 	partial := len(unavailable) > 0 || upstreamTruncated
-	truncated := upstreamTruncated || len(matching) > offset+limit
+	hasMore := offset < len(matching) && len(matching)-offset > limit
+	truncated := upstreamTruncated || hasMore
 	result := envelope(info, partial, unavailable, truncated)
 	result["clients"] = selected
 	result["totals"] = map[string]any{"matching": len(matching), "returned": len(selected)}
@@ -349,6 +350,11 @@ func resolvePolicy(pol map[string]any, zones, lists map[string]map[string]any) {
 		}
 	})
 	if len(refs) > 0 {
+		slices.SortFunc(refs, func(a, b map[string]any) int {
+			ai, _ := a["id"].(string)
+			bi, _ := b["id"].(string)
+			return cmp.Compare(strings.ToLower(ai), strings.ToLower(bi))
+		})
 		pol["traffic_matching_lists"] = refs
 	}
 }
@@ -676,8 +682,13 @@ func BuildEndpointTrace(ctx context.Context, api API, identifier string) (map[st
 		sortPolicies(policies)
 
 		acls := make([]map[string]any, 0, len(aclPage.Items))
+		aclTrunc := false
 		for _, raw := range aclPage.Items {
-			acls = append(acls, normalizeACLRule(raw))
+			norm, tr := normalizeACLRule(raw)
+			if tr {
+				aclTrunc = true
+			}
+			acls = append(acls, norm)
 		}
 		siteData[siteID] = siteTraceData{id: siteID, policies: policies, aclRules: acls}
 
@@ -695,7 +706,7 @@ func BuildEndpointTrace(ctx context.Context, api API, identifier string) (map[st
 		upstreamTruncated = upstreamTruncated ||
 			networksPage.Truncated || zonesPage.Truncated || devicesPage.Truncated ||
 			clientsPage.Truncated || policiesPage.Truncated || listsPage.Truncated ||
-			aclPage.Truncated || listsTrunc || polTrunc
+			aclPage.Truncated || listsTrunc || polTrunc || aclTrunc
 		if netPartial {
 			unavailable["network_details"] = struct{}{}
 		}
@@ -827,8 +838,8 @@ func aclsReferencingClient(client map[string]any, siteID string, acls []map[stri
 	targets, clientIP, hasIP := clientTargets(client)
 	refs := make([]map[string]any, 0)
 	for _, rule := range acls {
-		if selectorMatches(rule["source_filter"], targets, clientIP, hasIP) ||
-			selectorMatches(rule["destination_filter"], targets, clientIP, hasIP) {
+		if aclEndpointMatches(rule["source_filter"], targets, clientIP, hasIP) ||
+			aclEndpointMatches(rule["destination_filter"], targets, clientIP, hasIP) {
 			refs = append(refs, map[string]any{
 				"site_id": siteID,
 				"id":      rule["id"],
@@ -838,6 +849,37 @@ func aclsReferencingClient(client map[string]any, siteID string, acls []map[stri
 		}
 	}
 	return refs
+}
+
+func aclEndpointMatches(raw any, targets map[string]struct{}, clientIP netip.Addr, hasIP bool) bool {
+	obj, ok := raw.(map[string]any)
+	if !ok || obj == nil {
+		return false
+	}
+	if hasIP {
+		if items, ok := obj["ipAddressesOrSubnets"].([]any); ok {
+			for _, item := range items {
+				if pfx, ok := parsePrefix(item); ok && pfx.Addr().BitLen() == clientIP.BitLen() && pfx.Contains(clientIP) {
+					return true
+				}
+				if addr, ok := parseIP(item); ok && addr == clientIP {
+					return true
+				}
+			}
+		}
+	}
+	for _, field := range []string{"macAddresses", "networkIds"} {
+		if items, ok := obj[field].([]any); ok {
+			for _, item := range items {
+				if s, ok := item.(string); ok {
+					if _, matched := targets[strings.ToLower(s)]; matched {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func selectorMatches(root any, targets map[string]struct{}, clientIP netip.Addr, hasIP bool) bool {

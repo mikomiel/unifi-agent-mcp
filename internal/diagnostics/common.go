@@ -158,22 +158,6 @@ func intVal(v any) (int64, bool) {
 	}
 }
 
-func floatVal(v any) (float64, bool) {
-	switch tv := v.(type) {
-	case float64:
-		if math.IsNaN(tv) || math.IsInf(tv, 0) {
-			return 0, false
-		}
-		return tv, true
-	case int64:
-		return float64(tv), true
-	case int:
-		return float64(tv), true
-	default:
-		return 0, false
-	}
-}
-
 func stringSlice(v any) []string {
 	items, ok := v.([]any)
 	if !ok {
@@ -219,7 +203,7 @@ func parseIP(v any) (netip.Addr, bool) {
 	if err != nil || addr.Zone() != "" {
 		return netip.Addr{}, false
 	}
-	return addr.Unmap(), true
+	return addr, true
 }
 
 func parsePrefix(v any) (netip.Prefix, bool) {
@@ -252,12 +236,6 @@ func setIfInt(dst, src map[string]any, dstKey, srcKey string) {
 	}
 }
 
-func setIfFloat(dst, src map[string]any, dstKey, srcKey string) {
-	if v, ok := floatVal(src[srcKey]); ok {
-		dst[dstKey] = v
-	}
-}
-
 func setIfMeta(dst, src map[string]any) {
 	if meta := metadataVal(src["metadata"]); meta != nil {
 		dst["metadata"] = meta
@@ -284,7 +262,7 @@ func normalizeNetwork(raw map[string]any) map[string]any {
 	setIfText(out, raw, "managing_device_id", "deviceId")
 	if ipv4, ok := raw["ipv4Configuration"].(map[string]any); ok && ipv4 != nil {
 		if host, ok := parseIP(ipv4["hostIpAddress"]); ok {
-			if prefixLen, ok := intVal(ipv4["prefixLength"]); ok && prefixLen >= 0 && prefixLen <= int64(host.BitLen()) {
+			if prefixLen, ok := intVal(ipv4["prefixLength"]); ok && prefixLen >= 0 && prefixLen <= 128 && prefixLen <= int64(host.BitLen()) {
 				out["ipv4_subnet"] = netip.PrefixFrom(host, int(prefixLen)).Masked().String()
 			}
 		}
@@ -548,7 +526,60 @@ func normalizePolicy(raw map[string]any) map[string]any {
 	return out
 }
 
-func normalizeACLRule(raw map[string]any) map[string]any {
+var aclFilterKeys = map[string]struct{}{
+	"type":                 {},
+	"matchOpposite":        {},
+	"ipAddressesOrSubnets": {},
+	"macAddresses":         {},
+	"networkIds":           {},
+	"deviceIds":            {},
+	"prefixLength":         {},
+	"portsFilter":          {},
+	"ports":                {},
+	"start":                {},
+	"stop":                 {},
+	"value":                {},
+}
+
+func safeACLValue(v any) (any, bool) {
+	switch tv := v.(type) {
+	case map[string]any:
+		if tv == nil {
+			return nil, false
+		}
+		out := make(map[string]any)
+		truncated := false
+		for k, item := range tv {
+			if _, allowed := aclFilterKeys[k]; !allowed {
+				continue
+			}
+			sanitized, childTrunc := safeACLValue(item)
+			out[k] = sanitized
+			if childTrunc {
+				truncated = true
+			}
+		}
+		return out, truncated
+	case []any:
+		truncated := len(tv) > unifi.MaxSelectorItems
+		limit := min(len(tv), unifi.MaxSelectorItems)
+		out := make([]any, 0, limit)
+		for _, item := range tv[:limit] {
+			sanitized, childTrunc := safeACLValue(item)
+			out = append(out, sanitized)
+			if childTrunc {
+				truncated = true
+			}
+		}
+		return out, truncated
+	case string, int, int64, bool, nil:
+		return tv, false
+	default:
+		return nil, false
+	}
+}
+
+func normalizeACLRule(raw map[string]any) (map[string]any, bool) {
 	out := map[string]any{}
 	setIfText(out, raw, "id", "id")
 	setIfText(out, raw, "name", "name")
@@ -557,20 +588,41 @@ func normalizeACLRule(raw map[string]any) map[string]any {
 	setIfInt(out, raw, "index", "index")
 	setIfText(out, raw, "type", "type")
 	setIfText(out, raw, "action", "action")
+	truncated := false
+	if protoVal, pTrunc := safeACLValue(raw["protocolFilter"]); protoVal != nil {
+		if pTrunc {
+			truncated = true
+		}
+		switch tv := protoVal.(type) {
+		case []any:
+			if len(tv) > 0 {
+				out["protocol_filter"] = tv
+			}
+		case map[string]any:
+			if len(tv) > 0 {
+				out["protocol_filter"] = tv
+			}
+		}
+	}
 	for _, pair := range [][2]string{
-		{"protocol_filter", "protocolFilter"},
 		{"source_filter", "sourceFilter"},
 		{"destination_filter", "destinationFilter"},
 		{"enforcing_device_filter", "enforcingDeviceFilter"},
 	} {
-		if sanitized, _ := safeFilter(raw[pair[1]]); sanitized != nil {
+		if sanitized, fTrunc := safeACLValue(raw[pair[1]]); sanitized != nil {
+			if fTrunc {
+				truncated = true
+			}
 			if m, ok := sanitized.(map[string]any); ok && len(m) > 0 {
 				out[pair[0]] = m
 			}
 		}
 	}
 	setIfMeta(out, raw)
-	return out
+	if truncated {
+		out["truncated"] = true
+	}
+	return out, truncated
 }
 
 func cloneShallowMap(src map[string]any) map[string]any {

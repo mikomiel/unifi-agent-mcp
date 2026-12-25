@@ -4,6 +4,7 @@ import (
 	"context"
 	json "encoding/json/v2"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -129,12 +130,17 @@ func newFakeDiagAPI() *fakeDiagAPI {
 			base + "/acl-rules": {
 				Items: []map[string]any{
 					{
-						"id":            testACL1,
-						"name":          "ACL Isolate",
-						"enabled":       true,
-						"index":         int64(1),
-						"action":        "BLOCK",
-						"sourceFilter":  map[string]any{"type": "IP_ADDRESS", "ipAddressFilter": map[string]any{"items": []any{map[string]any{"type": "SUBNET", "value": "192.0.2.128/25"}}}},
+						"id":             testACL1,
+						"name":           "ACL Isolate",
+						"enabled":        true,
+						"index":          int64(1),
+						"type":           "IPV4",
+						"action":         "BLOCK",
+						"protocolFilter": []any{"TCP", "UDP"},
+						"sourceFilter": map[string]any{
+							"type":                 "IPV4",
+							"ipAddressesOrSubnets": []any{"192.0.2.128/25"},
+						},
 						"unlisted_drop": "secret",
 					},
 				},
@@ -343,6 +349,15 @@ func TestBuildActiveClientsInferenceAndPagination(t *testing.T) {
 	if _, hasNet := beta["clients"].([]map[string]any)[0]["network"]; hasNet {
 		t.Fatalf("scoped IPv6 should not infer network")
 	}
+
+	// Huge offset does not overflow offset+limit into truncated=true.
+	hugeOff, err := diagnostics.BuildActiveClients(ctx, api, "", "", math.MaxInt, 1)
+	if err != nil {
+		t.Fatalf("huge offset: %v", err)
+	}
+	if hugeOff["truncated"] != false || len(hugeOff["clients"].([]map[string]any)) != 0 {
+		t.Fatalf("huge offset = %+v, want truncated=false and 0 clients", hugeOff)
+	}
 }
 
 func TestBuildFirewallPoliciesFilterFallbackAndSelectors(t *testing.T) {
@@ -437,5 +452,33 @@ func TestBuildEndpointTraceSinglePassAndEnrichment(t *testing.T) {
 	}
 	if got := out2["unavailable_relations"].([]string); !slices.Equal(got, []string{"acl_rules", "client_details"}) {
 		t.Fatalf("unavailable_relations = %v", got)
+	}
+
+	// Oversized ACL selector (>200 items) propagates truncated=true and partial=true.
+	api3 := newFakeDiagAPI()
+	huge := make([]any, unifi.MaxSelectorItems+5)
+	for i := range huge {
+		huge[i] = "198.51.100.1"
+	}
+	api3.pages[base+"/acl-rules"] = unifi.PageResult{
+		Items: []map[string]any{
+			{
+				"id":           testACL1,
+				"name":         "Huge ACL",
+				"enabled":      true,
+				"index":        int64(1),
+				"type":         "IPV4",
+				"action":       "BLOCK",
+				"sourceFilter": map[string]any{"type": "IPV4", "ipAddressesOrSubnets": huge},
+			},
+		},
+		Total: 1,
+	}
+	out3, err := diagnostics.BuildEndpointTrace(ctx, api3, "192.0.2.130")
+	if err != nil {
+		t.Fatalf("huge acl trace: %v", err)
+	}
+	if out3["truncated"] != true || out3["partial"] != true {
+		t.Fatalf("expected truncated=true partial=true for oversized ACL, got truncated=%v partial=%v", out3["truncated"], out3["partial"])
 	}
 }
