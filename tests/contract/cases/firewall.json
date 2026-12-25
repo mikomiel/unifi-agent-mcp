@@ -368,6 +368,74 @@
       }
     },
     {
+      "id": "firewall:list-requests-filter-approved",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_list_requests",
+      "args": {"status": "approved"},
+      "expect": {
+        "requests": {
+          "$exact": [
+            {
+              "request_id": "${REQUEST_1_ID}",
+              "operation": "create",
+              "status": "approved",
+              "execution_state": "succeeded"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "firewall:list-requests-filter-pending-empty",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_list_requests",
+      "args": {"status": "pending"},
+      "expect": {
+        "requests": {"$exact": []}
+      }
+    },
+    {
+      "id": "firewall:list-requests-multi-item",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "broker_faults": {
+        "list_body": {
+          "requests": [
+            {
+              "request_id": "${REQUEST_1_ID}",
+              "operation": "create",
+              "status": "approved",
+              "execution_state": "succeeded",
+              "created_at": "2026-12-01T00:00:00Z",
+              "expires_at": "2026-12-01T00:05:00Z",
+              "result": {
+                "state": "succeeded",
+                "code": "UNIFI_VERIFIED",
+                "observed_policy_id": "${POLICY_1_ID}",
+                "observed_list_id": null
+              }
+            },
+            {
+              "request_id": "${REQUEST_2_ID}",
+              "operation": "delete",
+              "status": "pending",
+              "execution_state": "pending",
+              "created_at": "2026-12-01T00:01:00Z",
+              "expires_at": "2026-12-01T00:06:00Z",
+              "result": null
+            }
+          ]
+        }
+      },
+      "tool": "unifi_firewall_list_requests",
+      "args": {},
+      "expect": {
+        "requests": {"$length": 2}
+      }
+    },
+    {
       "id": "firewall:list-requests-refuses-zero-limit",
       "kind": "mcp_tool",
       "profile": "approval-isolated-http",

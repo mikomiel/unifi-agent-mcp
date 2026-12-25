@@ -76,7 +76,7 @@ _CASE_ERRORS = (
 )
 
 
-def _default_cmd(binary_name: str, module_name: str) -> list[str]:
+def _default_cmd(binary_name: str, env_name: str) -> list[str]:
     for candidate_dir in (
         Path(sys.executable).parent,
         Path(sys.executable).resolve().parent,
@@ -87,20 +87,17 @@ def _default_cmd(binary_name: str, module_name: str) -> list[str]:
     found = shutil.which(binary_name)
     if found:
         return [found]
-    return [
-        sys.executable,
-        "-c",
-        f"from {module_name} import main; raise SystemExit(main())",
-    ]
+    raise ContractFailure(
+        f"{binary_name!r} not found on PATH; pass --server-cmd/--executor-cmd "
+        f"or set {env_name}"
+    )
 
 
-def _resolve_cmd(
-    cli_value: str | None, env_name: str, binary_name: str, module_name: str
-) -> list[str]:
+def _resolve_cmd(cli_value: str | None, env_name: str, binary_name: str) -> list[str]:
     raw = cli_value or os.environ.get(env_name, "").strip()
     if raw:
         return shlex.split(raw)
-    return _default_cmd(binary_name, module_name)
+    return _default_cmd(binary_name, env_name)
 
 
 def _free_port() -> int:
@@ -288,7 +285,10 @@ class _StdioSession:
             bufsize=1,
         )
         self._next_id = 1
+        self._stderr_lock = threading.Lock()
+        self._stderr_cond = threading.Condition(self._stderr_lock)
         self._stderr_lines: list[str] = []
+        self._stderr_cursor = 0
         self._stdout_queue: queue.Queue[str | None] = queue.Queue()
         self._stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
         self._stdout_thread = threading.Thread(target=self._drain_stdout, daemon=True)
@@ -303,7 +303,54 @@ class _StdioSession:
     def _drain_stderr(self) -> None:
         assert self._proc.stderr is not None
         for line in self._proc.stderr:
-            self._stderr_lines.append(line)
+            with self._stderr_cond:
+                self._stderr_lines.append(line)
+                self._stderr_cond.notify_all()
+
+    def startup_stderr(self, wait_for: list[str] | None = None, timeout_s: float = 0.5) -> str:
+        deadline = time.monotonic() + timeout_s
+        with self._stderr_cond:
+            while wait_for:
+                text = "".join(self._stderr_lines)
+                if all(needle in text for needle in wait_for):
+                    return text
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return text
+                self._stderr_cond.wait(timeout=remaining)
+            return "".join(self._stderr_lines)
+
+    def drain_stderr_lines(self) -> list[str]:
+        with self._stderr_lock:
+            lines = self._stderr_lines[self._stderr_cursor :]
+            self._stderr_cursor = len(self._stderr_lines)
+            return lines
+
+    def wait_for_json_events(
+        self, event_name: str, min_count: int = 1, timeout_s: float = 0.5
+    ) -> list[dict[str, Any]]:
+        deadline = time.monotonic() + timeout_s
+        with self._stderr_cond:
+            while True:
+                events: list[dict[str, Any]] = []
+                for line in self._stderr_lines[self._stderr_cursor :]:
+                    stripped = line.strip()
+                    if not stripped.startswith("{"):
+                        continue
+                    try:
+                        parsed = json.loads(stripped)
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, dict) and parsed.get("event") == event_name:
+                        events.append(parsed)
+                if len(events) >= min_count:
+                    self._stderr_cursor = len(self._stderr_lines)
+                    return events
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._stderr_cursor = len(self._stderr_lines)
+                    return events
+                self._stderr_cond.wait(timeout=remaining)
 
     def _drain_stdout(self) -> None:
         assert self._proc.stdout is not None
@@ -329,7 +376,8 @@ class _StdioSession:
             except queue.Empty:
                 break
             if line is None:
-                err = "".join(self._stderr_lines)
+                with self._stderr_lock:
+                    err = "".join(self._stderr_lines)
                 raise ContractFailure(
                     f"stdio server exited early (code={self._proc.poll()}): {err}"
                 )
@@ -571,6 +619,17 @@ class ContractRunner:
         env["FASTMCP_LOG_LEVEL"] = "ERROR"
         return env
 
+    def _profile_cmd(self, profile: str) -> list[str]:
+        if profile == "direct-scoped-stdio":
+            return [*self.server_cmd, "--unsafe-direct-writes"]
+        if profile == "direct-unscoped-stdio":
+            return [
+                *self.server_cmd,
+                "--unsafe-direct-writes",
+                "--unsafe-direct-unscoped",
+            ]
+        return self.server_cmd
+
     def _profile_env(self, profile: str) -> tuple[dict[str, str], int | None]:
         env = self._base_env()
         env["UNIFI_NETWORK_URL"] = self.unifi.base_url
@@ -582,6 +641,17 @@ class ContractRunner:
         if profile == "wrong-pin-stdio":
             env["UNIFI_MCP_TRANSPORT"] = "stdio"
             env["UNIFI_NETWORK_PINNED_CERT_FILE"] = str(self.pki.wrong_pin_cert)
+            return env, None
+        if profile == "direct-scoped-stdio":
+            env["UNIFI_MCP_TRANSPORT"] = "stdio"
+            env["UNIFI_MCP_UNSAFE_DIRECT_WRITES"] = "I_UNDERSTAND_THE_RISK"
+            env["UNIFI_FIREWALL_SCOPE_FILE"] = str(self.pki.scope_file)
+            env["UNIFI_NETWORK_WRITE_KEY"] = WRITE_KEY
+            return env, None
+        if profile == "direct-unscoped-stdio":
+            env["UNIFI_MCP_TRANSPORT"] = "stdio"
+            env["UNIFI_MCP_UNSAFE_DIRECT_WRITES"] = "I_UNDERSTAND_THE_RISK"
+            env["UNIFI_NETWORK_WRITE_KEY"] = WRITE_KEY
             return env, None
         port = _free_port()
         env["UNIFI_MCP_TRANSPORT"] = "streamable-http"
@@ -608,10 +678,11 @@ class ContractRunner:
         if session is not None:
             return session
         env, port = self._profile_env(profile)
+        cmd = self._profile_cmd(profile)
         if port is None:
-            session = _StdioSession(self.server_cmd, env)
+            session = _StdioSession(cmd, env)
         else:
-            session = _HttpSession(self.server_cmd, env, port)
+            session = _HttpSession(cmd, env, port)
         self._sessions[profile] = session
         return session
 
@@ -637,6 +708,20 @@ class ContractRunner:
         session = self._get_session(profile)
         token = self._token_for(profile, case.get("token"))
 
+        if "expect_startup_stderr_contains" in case:
+            if not isinstance(session, _StdioSession):
+                raise ContractFailure(
+                    "expect_startup_stderr_contains requires a stdio profile"
+                )
+            needles = case["expect_startup_stderr_contains"]
+            startup_err = session.startup_stderr(wait_for=needles)
+            for needle in needles:
+                if needle not in startup_err:
+                    raise ContractFailure(
+                        f"expected startup stderr to contain {needle!r}, "
+                        f"got {startup_err!r}"
+                    )
+
         if "expect_tools" in case or "expect_tool_annotations" in case:
             if isinstance(session, _HttpSession):
                 details = session.list_tool_details(token=token)
@@ -661,6 +746,13 @@ class ContractRunner:
                             f"$.tool_annotations.{name}: tool not listed"
                         )
             return
+
+        if "expect_direct_outcomes" in case:
+            if not isinstance(session, _StdioSession):
+                raise ContractFailure(
+                    "expect_direct_outcomes requires a stdio profile"
+                )
+            session.drain_stderr_lines()
 
         http_status, response = session.call_tool(
             case["tool"], case.get("args", {}), token=token
@@ -714,6 +806,28 @@ class ContractRunner:
                 self.broker.submitted[-1],
                 "$.broker_submitted",
             )
+        if "expect_direct_outcomes" in case:
+            assert isinstance(session, _StdioSession)
+            spec = case["expect_direct_outcomes"]
+            if isinstance(spec, list):
+                min_count = len(spec)
+            elif isinstance(spec, dict) and isinstance(spec.get("$exact"), list):
+                min_count = len(spec["$exact"])
+            elif isinstance(spec, dict) and isinstance(spec.get("$length"), int):
+                min_count = spec["$length"]
+            else:
+                min_count = 1
+            events = session.wait_for_json_events(
+                "unifi.direct.outcome", min_count=min_count, timeout_s=0.5
+            )
+            _check(spec, events, "$.direct_outcomes")
+        if "expect_controller_writes" in case:
+            writes = [
+                [method, path]
+                for method, path, _q, _b in self.unifi.requests
+                if method != "GET"
+            ]
+            _check(case["expect_controller_writes"], writes, "$.controller_writes")
 
     def _run_http_health(self, case: dict[str, Any]) -> None:
         session = self._get_session(case["profile"])
@@ -897,8 +1011,9 @@ class ContractRunner:
             if case.get("target") == "executor"
             else self.server_cmd
         )
+        args_cli = _substitute(case.get("args_cli", []), file_map)
         proc = subprocess.run(
-            cmd,
+            [*cmd, *args_cli],
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -912,6 +1027,11 @@ class ContractRunner:
                 f"expected exit {expected_rc}, got {proc.returncode}; "
                 f"stderr={proc.stderr!r}"
             )
+        for needle in _substitute(case.get("stdout_contains", []), file_map):
+            if needle not in proc.stdout:
+                raise ContractFailure(
+                    f"expected stdout to contain {needle!r}, got {proc.stdout!r}"
+                )
         for needle in _substitute(case.get("stderr_contains", []), file_map):
             if needle not in proc.stderr:
                 raise ContractFailure(
@@ -930,9 +1050,10 @@ class ContractRunner:
 
         def _start_one(profile: str) -> tuple[str, _StdioSession | _HttpSession]:
             env, port = self._profile_env(profile)
+            cmd = self._profile_cmd(profile)
             if port is None:
-                return profile, _StdioSession(self.server_cmd, env)
-            return profile, _HttpSession(self.server_cmd, env, port)
+                return profile, _StdioSession(cmd, env)
+            return profile, _HttpSession(cmd, env, port)
 
         started: dict[str, _StdioSession | _HttpSession] = {}
         first_error: Exception | None = None
@@ -1077,13 +1198,11 @@ def main(argv: list[str] | None = None) -> int:
         args.server_cmd,
         "UNIFI_CONTRACT_SERVER_CMD",
         "unifi-agent-mcp",
-        "unifi_agent_mcp.server",
     )
     executor_cmd = _resolve_cmd(
         args.executor_cmd,
         "UNIFI_CONTRACT_EXECUTOR_CMD",
         "unifi-firewall-executor",
-        "unifi_agent_mcp.executor",
     )
 
     started = time.monotonic()

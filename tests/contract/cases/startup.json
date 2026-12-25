@@ -197,6 +197,187 @@
       "env": {},
       "expect_exit_code": 2,
       "stderr_contains": ["UNIFI_EXECUTOR_CONFIG"]
+    },
+    {
+      "id": "startup:server-version",
+      "kind": "startup_refusal",
+      "args_cli": ["--version"],
+      "env": {},
+      "expect_exit_code": 0,
+      "stdout_contains": ["unifi-agent-mcp"]
+    },
+    {
+      "id": "startup:server-help",
+      "kind": "startup_refusal",
+      "args_cli": ["--help"],
+      "env": {},
+      "expect_exit_code": 0,
+      "stdout_contains": [
+        "unifi-agent-mcp",
+        "--unsafe-direct-writes",
+        "--unsafe-direct-unscoped"
+      ]
+    },
+    {
+      "id": "startup:executor-version",
+      "kind": "startup_refusal",
+      "target": "executor",
+      "args_cli": ["--version"],
+      "env": {},
+      "expect_exit_code": 0,
+      "stdout_contains": ["unifi-firewall-executor"]
+    },
+    {
+      "id": "startup:executor-help",
+      "kind": "startup_refusal",
+      "target": "executor",
+      "args_cli": ["--help"],
+      "env": {},
+      "expect_exit_code": 0,
+      "stdout_contains": ["unifi-firewall-executor"]
+    },
+    {
+      "id": "startup:refuses-invalid-mcp-port-named",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_MCP_PORT": "invalid"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG", "UNIFI_MCP_PORT"],
+      "stderr_excludes": ["approval", "APPROVAL", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-invalid-network-timeout-named",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_TIMEOUT_SECONDS": "0"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_API_NOT_CONFIGURED", "UNIFI_NETWORK_TIMEOUT_SECONDS"],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-direct-flag-without-env",
+      "kind": "startup_refusal",
+      "args_cli": ["--unsafe-direct-writes"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${WRITE_KEY}", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-direct-env-without-flag",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_UNSAFE_DIRECT_WRITES": "I_UNDERSTAND_THE_RISK"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${WRITE_KEY}", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-direct-wrong-env-value",
+      "kind": "startup_refusal",
+      "args_cli": ["--unsafe-direct-writes"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_UNSAFE_DIRECT_WRITES": "yes"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${WRITE_KEY}", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-direct-unscoped-without-direct-flag",
+      "kind": "startup_refusal",
+      "args_cli": ["--unsafe-direct-unscoped"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${WRITE_KEY}", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-direct-with-broker-url",
+      "kind": "startup_refusal",
+      "args_cli": ["--unsafe-direct-writes"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_UNSAFE_DIRECT_WRITES": "I_UNDERSTAND_THE_RISK",
+        "UNIFI_BROKER_URL": "https://broker.example.test"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${WRITE_KEY}", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-direct-with-read-token",
+      "kind": "startup_refusal",
+      "args_cli": ["--unsafe-direct-writes"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_UNSAFE_DIRECT_WRITES": "I_UNDERSTAND_THE_RISK",
+        "UNIFI_MCP_READ_TOKEN": "${READ_TOKEN}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${READ_TOKEN}", "${WRITE_KEY}", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-direct-scoped-missing-scope-file",
+      "kind": "startup_refusal",
+      "args_cli": ["--unsafe-direct-writes"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_MCP_UNSAFE_DIRECT_WRITES": "I_UNDERSTAND_THE_RISK"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${WRITE_KEY}", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-direct-non-loopback-http-without-unauth",
+      "kind": "startup_refusal",
+      "args_cli": ["--unsafe-direct-writes"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_UNSAFE_DIRECT_WRITES": "I_UNDERSTAND_THE_RISK",
+        "UNIFI_MCP_TRANSPORT": "streamable-http",
+        "UNIFI_MCP_HOST": "0.0.0.0"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${WRITE_KEY}", "${API_KEY}"]
     }
   ]
 }
