@@ -593,7 +593,7 @@ func indexTrafficLists(items []map[string]any) (map[string]map[string]any, []map
 }
 
 // BuildEndpointTrace traces active endpoints in a single pass per site (no duplicate fetches),
-// enriches top matches with bounded concurrent clients/{clientId} details, and attaches policy references.
+// enriches top matches with bounded concurrent clients/{clientId} details, and attaches policy and acl-rules references.
 func BuildEndpointTrace(ctx context.Context, api API, identifier string) (map[string]any, error) {
 	needle := strings.ToLower(strings.TrimSpace(identifier))
 	if needle == "" {
@@ -609,6 +609,7 @@ func BuildEndpointTrace(ctx context.Context, api API, identifier string) (map[st
 	type siteTraceData struct {
 		id       string
 		policies []map[string]any
+		aclRules []map[string]any
 	}
 	type rankedClient struct {
 		rank   int
@@ -650,6 +651,10 @@ func BuildEndpointTrace(ctx context.Context, api API, identifier string) (map[st
 		if err != nil {
 			return nil, err
 		}
+		aclPage, err := optionalPage(ctx, api, sitePath(siteID, "acl-rules"), "acl_rules", unavailable)
+		if err != nil {
+			return nil, err
+		}
 
 		networks, netPartial, err := fetchNetworkDetails(ctx, api, siteID, networksPage)
 		if err != nil {
@@ -676,7 +681,17 @@ func BuildEndpointTrace(ctx context.Context, api API, identifier string) (map[st
 		}
 		sortPolicies(policies)
 
-		siteData[siteID] = siteTraceData{id: siteID, policies: policies}
+		aclRules := make([]map[string]any, 0, len(aclPage.Items))
+		aclTrunc := false
+		for _, raw := range aclPage.Items {
+			rule, tr := normalizeACLRule(raw)
+			if tr {
+				aclTrunc = true
+			}
+			aclRules = append(aclRules, rule)
+		}
+
+		siteData[siteID] = siteTraceData{id: siteID, policies: policies, aclRules: aclRules}
 
 		siteIDObj := siteIdentityOf(site)
 		for _, raw := range clientsPage.Items {
@@ -692,7 +707,7 @@ func BuildEndpointTrace(ctx context.Context, api API, identifier string) (map[st
 		upstreamTruncated = upstreamTruncated ||
 			networksPage.Truncated || zonesPage.Truncated || devicesPage.Truncated ||
 			clientsPage.Truncated || policiesPage.Truncated || listsPage.Truncated ||
-			listsTrunc || polTrunc
+			aclPage.Truncated || listsTrunc || polTrunc || aclTrunc
 		if netPartial {
 			unavailable["network_details"] = struct{}{}
 		}
@@ -738,6 +753,7 @@ func BuildEndpointTrace(ctx context.Context, api API, identifier string) (map[st
 		}
 		sd := siteData[item.siteID]
 		client["policy_references"] = policiesReferencingClient(client, sd.id, sd.policies)
+		client["acl_references"] = aclsReferencingClient(client, sd.id, sd.aclRules)
 		matches[i] = client
 	}
 	if detailMissing {
