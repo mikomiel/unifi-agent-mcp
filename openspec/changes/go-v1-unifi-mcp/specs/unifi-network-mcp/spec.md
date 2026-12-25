@@ -95,7 +95,7 @@ Create and update requests SHALL use typed canonical models covering all support
 
 ### Requirement: CLI entrypoints accept file-backed credentials exclusively with direct values
 
-Both Go binaries SHALL accept `*_FILE` variants (`UNIFI_NETWORK_API_KEY_FILE`, `UNIFI_NETWORK_WRITE_KEY_FILE`, `UNIFI_MCP_READ_TOKEN_FILE`, `UNIFI_MCP_REQUEST_TOKEN_FILE`) compatible with `systemd` `LoadCredential`. Each pair SHALL reject simultaneous values, empty files, and unreadable files with exit `2` and zero secret output. `unifi-agent-mcp` in Modes 1 and 2 SHALL refuse `UNIFI_NETWORK_WRITE_KEY*`.
+Both Go binaries SHALL accept `*_FILE` credential variants (`UNIFI_NETWORK_API_KEY_FILE`, `UNIFI_NETWORK_WRITE_KEY_FILE`, `UNIFI_MCP_READ_TOKEN_FILE`, `UNIFI_MCP_REQUEST_TOKEN_FILE`), reject simultaneous, empty, or unreadable sources with exit `2`, and report `<STABLE_CODE>: <SETTING_NAME>: <fixed short reason>` without raw values (`#55`). Modes 1 and 2 SHALL refuse `UNIFI_NETWORK_WRITE_KEY*`.
 
 #### Scenario: Credential read from file
 
@@ -105,7 +105,12 @@ Both Go binaries SHALL accept `*_FILE` variants (`UNIFI_NETWORK_API_KEY_FILE`, `
 #### Scenario: Ambiguous or empty credential source
 
 - **WHEN** both `NAME` and `NAME_FILE` are non-empty, or `NAME_FILE` is empty or missing
-- **THEN** startup SHALL exit `2` with its stable configuration error line and zero secret content
+- **THEN** startup SHALL exit `2` with `<STABLE_CODE>: <SETTING_NAME>: <fixed short reason>` and zero secret content
+
+#### Scenario: Named configuration errors without value leakage
+
+- **WHEN** a controller URL, timeout, broker setting, `UNIFI_BROKER_EXECUTOR_IDENTITY`, `UNIFI_NETWORK_WRITE_KEY_FILE`, `UNIFI_MCP_PORT`, or `UNIFI_FIREWALL_SCOPE_FILE` entry is missing or invalid
+- **THEN** startup SHALL exit `2` with `<STABLE_CODE>: <SETTING_NAME>: <fixed short reason>` (e.g., `UNIFI_EXECUTOR_CONFIG: UNIFI_FIREWALL_SCOPE_FILE: invalid at targets.0.site_id`), never echo any secret marker value, and never mention approval when `UNIFI_MCP_PORT` fails in read-only mode
 
 #### Scenario: Write key supplied to read-only or broker MCP
 
@@ -114,7 +119,12 @@ Both Go binaries SHALL accept `*_FILE` variants (`UNIFI_NETWORK_API_KEY_FILE`, `
 
 ### Requirement: Executor supports opt-in polling daemon mode with systemd notifications
 
-`unifi-firewall-executor` SHALL execute one queue drain by default, and SHALL run a bounded polling loop (`UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=1..60`) when configured, emitting `READY=1`, per-pass `WATCHDOG=1`, and clean-exit `STOPPING=1` datagrams to `NOTIFY_SOCKET`. It SHALL emit structured single-line JSON on `stderr` carrying `level` (`info`/`warning`/`error`) on `unifi.executor.outcome` and structured `unifi.executor.error` records carrying `level`, `code`, and optional `request_id`.
+`unifi-firewall-executor` SHALL drain once by default, or poll (`UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=1..60`) with `READY=1`, `WATCHDOG=1`, and clean-exit `STOPPING=1` on `NOTIFY_SOCKET`. It SHALL log JSON `level` on `unifi.executor.outcome` and `unifi.executor.error` on `stderr`, and in one-shot mode (`#56`) exit `0` (empty/`succeeded`/`refused`), `1` (unreachable/failed/`uncertain`), or `2` (config error).
+
+#### Scenario: One-shot exit codes distinguish unverified writes and outages
+
+- **WHEN** one-shot `unifi-firewall-executor` runs against an empty queue, a queue containing an `uncertain` outcome (in `execute` or `reconcile`) followed by another request, an unreachable broker, or invalid configuration
+- **THEN** it SHALL exit `0` for empty/succeeded/refused queues, `1` for `uncertain` (still processing the remaining queue requests) and broker-unreachable runs, and `2` only for invalid configuration
 
 #### Scenario: Outcome and error records are structured JSON
 
@@ -135,7 +145,7 @@ Both Go binaries SHALL accept `*_FILE` variants (`UNIFI_NETWORK_API_KEY_FILE`, `
 
 ### Requirement: Static Go binaries and deterministic multi-platform wheels
 
-The repository SHALL build `cmd/unifi-agent-mcp` and `cmd/unifi-firewall-executor` as static (`CGO_ENABLED=0`) Go 1.27.5 binaries that answer `--help` and `--version` with zero configuration. Deterministic static PyPI wheels for `linux/amd64`, `linux/arm64`, `darwin/amd64`, and `darwin/arm64` SHALL be produced via `scripts/build_wheels.py` alongside `go install`, immutable attested GitHub Releases, and PyPI trusted publishing.
+The repository SHALL build `cmd/unifi-agent-mcp` and `cmd/unifi-firewall-executor` as static (`CGO_ENABLED=0`) Go 1.27.5 binaries answering `--help` and `--version` with zero config, packaged by `scripts/build_wheels.py` into deterministic four-platform wheels with direct `{dist}.data/scripts/` binaries (`0755`, no Python shims) and embedded licenses.
 
 #### Scenario: Zero-configuration CLI discovery
 
@@ -294,7 +304,7 @@ The repository SHALL maintain a language-neutral contract suite under `tests/con
 
 #### Scenario: Full contract suite passes on built static binaries
 
-- **WHEN** `tests/contract/run.py` runs against both built static Go binaries across Mode 1, Mode 2, Mode 3, and synthetic fault injections
+- **WHEN** `tests/contract/runner.py` runs `tests/contract/cases/*.json` against both built static Go binaries across Mode 1, Mode 2, Mode 3, and synthetic fault injections
 - **THEN** 100% of contract cases SHALL pass with zero skipped cases and zero leaked credentials
 
 #### Scenario: Idle RSS and cold start within budget

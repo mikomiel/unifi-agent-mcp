@@ -2,14 +2,14 @@
 
 ## 1. Contract Suite & Canonical JSON Baseline (Refs #44, #46, #47, #48)
 
-- [ ] 1.1 Create language-neutral `tests/contract/` kit (synthetic UniFi HTTP fake, synthetic broker mTLS/HTTP fake, `tools.json`, `cases/*.json`, `run.py`) modeled on `mikomiel/vikunja-agent-mcp/tests/contract/`.
+- [ ] 1.1 Create language-neutral `tests/contract/` kit (synthetic UniFi HTTP fake, synthetic broker mTLS/HTTP fake, `cases/*.json`, `runner.py`) modeled on `mikomiel/vikunja-agent-mcp/tests/contract/`.
 - [ ] 1.2 Export cross-language canonical JSON SHA-256 golden vectors from Python v0.5.1 `broker.canonical_json` (including `<`, `>`, `&`, non-ASCII runes, whole floats, nested slices, and extended v11 selectors).
 - [ ] 1.3 Run the baseline v0.5.1 contract subset against the existing Python package to confirm test harness accuracy before Go implementation.
 
 ## 2. Go Module, Runtime & Shared Transport (Refs #44)
 
-- [ ] 2.1 Initialize `go.mod` (`go 1.27.5`, `github.com/modelcontextprotocol/go-sdk v1.9.1`) and package layout (`cmd/unifi-agent-mcp`, `cmd/unifi-firewall-executor`, `internal/{runtime,unifi,policy,broker,firewall,tools}`).
-- [ ] 2.2 Implement `internal/runtime/`: CLI flag handling (`--help`, `--version` with zero config), `*_FILE` mutually exclusive secret loading, strict ASCII int/bool parsers, pure-Go systemd `sd_notify` (`READY=1`, `WATCHDOG=1`, `STOPPING=1` honoring `WATCHDOG_PID`/`WATCHDOG_USEC`), and structured JSON stderr logging.
+- [ ] 2.1 Initialize `go.mod` (`go 1.27.5`, zero dependencies for the Phase 2 core `internal/{runtime,unifi,policy,broker,firewall}` and `cmd/unifi-firewall-executor`; add `github.com/modelcontextprotocol/go-sdk v1.9.1` when wiring `internal/tools` and `cmd/unifi-agent-mcp`).
+- [ ] 2.2 Implement `internal/runtime/`: CLI flag handling (`--help`, `--version` with zero config), `*_FILE` mutually exclusive secret loading, strict ASCII int/bool parsers, named configuration errors (`#55`: `<STABLE_CODE>: <SETTING_NAME>: <fixed short reason>`, including controller URL/timeout, broker client settings, `scope.json` field path without value, read-only `UNIFI_MCP_PORT` message without mentioning approval, and a marker-value non-leak test across every secret env var and file), pure-Go systemd `sd_notify` (`READY=1`, `WATCHDOG=1`, `STOPPING=1` honoring `WATCHDOG_PID`/`WATCHDOG_USEC`), and structured JSON stderr logging.
 - [ ] 2.3 Implement `internal/unifi/` transport: shared persistent `http.Transport` (`Proxy: nil`, TLS 1.2+, `MaxIdleConnsPerHost: 8`), single-PEM unexpired leaf-cert pinning (`VerifyPeerCertificate`), redirect refusal (`http.ErrUseLastResponse`), 1 MiB response cap, path guard (`/v1/`, reject `..`), pagination, and bounded concurrent detail fetches (max 4).
 - [ ] 2.4 Implement unauthenticated `GET /health` (`{"status":"ok","service":"unifi-agent-mcp"}`) and HTTP transports (`streamable-http`, `http`, `sse`) plus `stdio` with post-bind `sd_notify`.
 
@@ -25,7 +25,7 @@
 - [ ] 4.1 Implement `internal/policy/` canonical JSON encoder verified against Python golden vectors, plus extended v10.6+/v11.1 selectors (`IPV6_IID`, `REGION`, `SITE_TO_SITE_VPN_TUNNEL`, `APPLICATION`, `APPLICATION_CATEGORY`, `DOMAIN`, ICMP/ICMPv6 `typenameFilter`, nullable `timeFilter`), `PolicyScope`, permutation checks, traffic-list validation, fail-closed `scan_references`, and read-back comparison.
 - [ ] 4.2 Implement `internal/broker/`: mTLS client, single `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list` header, 64 KiB response cap, 32 KiB canonical proposal cap, HTTP `429` -> `UNIFI_BROKER_RATE_LIMITED` without body leakage, `GET /v1/unifi/requests` with `404`/`405` -> `UNIFI_BROKER_UNSUPPORTED`, and OpenSSH Ed25519 grant verification (`<= 90 s`).
 - [ ] 4.3 Implement Mode 2 broker tools including `unifi_firewall_list_requests` (#30), bearer-token constant-time SHA-256 auth, and `UNIFI_MCP_ISOLATED_APPROVAL=1` guards.
-- [ ] 4.4 Implement `cmd/unifi-firewall-executor` (one-shot default + `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=1..60` daemon) with `level` (`info`/`warning`/`error`) on `unifi.executor.outcome` and structured `unifi.executor.error` JSON on `stderr`.
+- [ ] 4.4 Implement `cmd/unifi-firewall-executor` (one-shot default + `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=1..60` daemon) with `level` (`info`/`warning`/`error`) on `unifi.executor.outcome`, structured `unifi.executor.error` JSON on `stderr`, and one-shot exit codes (`#56`: `0` empty/succeeded/refused, `1` broker-unreachable/failed/`uncertain` in `execute` or `reconcile` while finishing remaining queue items, `2` configuration error; daemon mode unchanged).
 - [ ] 4.5 Track paired `privilege-broker` issue/PR for `GET /v1/unifi/requests` (and optional selector display labels in broker approval UI); verify fail-closed `UNIFI_BROKER_UNSUPPORTED` against `privilege-broker` 0.4.0.
 
 ## 5. Mode 3 Unsafe Direct / YOLO & Hard-Blocked Invariants (Refs #47)
@@ -37,14 +37,14 @@
 
 ## 6. Packaging, CI, CodeQL, Dependabot & Release Automation (Refs #44)
 
-- [ ] 6.1 Add deterministic `scripts/build_wheels.py` building `linux/amd64`, `linux/arm64`, `darwin/amd64`, and `darwin/arm64` static wheels (`SOURCE_DATE_EPOCH`, sorted entries, `0755` perms, `Root-Is-Purelib: false`, shim launchers for both binaries).
-- [ ] 6.2 Update `.github/workflows/ci.yml` (`go mod tidy -diff`, `go mod verify`, `gofmt`, `go vet`, `go test -race -shuffle=on`, cross-build check, `tests/contract/run.py`, `public-content`, `dependency-review`).
+- [ ] 6.1 Add deterministic `scripts/build_wheels.py` building `manylinux_2_17_x86_64.musllinux_1_2_x86_64`, `manylinux_2_17_aarch64.musllinux_1_2_aarch64`, `macosx_13_0_x86_64`, and `macosx_13_0_arm64` static wheels (`SOURCE_DATE_EPOCH`, sorted entries, `0755` perms, `Root-Is-Purelib: false`, both static binaries placed directly in `{dist}.data/scripts/{unifi-agent-mcp,unifi-firewall-executor}` without Python shims, and embedded Go stdlib and third-party license files).
+- [ ] 6.2 Update `.github/workflows/ci.yml` (`go mod tidy -diff`, `go mod verify`, `gofmt`, `go vet`, `go test -race -shuffle=on`, cross-build check, `tests/contract/runner.py`, `public-content`, `dependency-review`).
 - [ ] 6.3 Ensure CodeQL covers Go once `go.mod` lands (automatically via GitHub CodeQL Default Setup, or by updating `.github/workflows/codeql.yml` if Advanced Setup is configured), and update `.github/dependabot.yml` to grouped weekly `gomod` updates (superseding Python `uv` #32).
 - [ ] 6.4 Update `.github/workflows/release.yml` (preserving `permissions: {}` and trusted-publishing `pypi` job) and `release-please-config.json` to emit four attested wheels, `SHA256SUMS`, and immutable GitHub Releases; update `README.md`, `docs/deployment.md`, and `docs/examples/*` with synthetic data only.
 
 ## 7. Verification Against Installed Artifacts & Cutover (Refs #44, #46, #47, #48)
 
-- [ ] 7.1 Run `tests/contract/run.py` against both static Go binaries across Modes 1, 2, and 3 (100% pass, zero skipped cases, zero secret leakage).
+- [ ] 7.1 Update `tests/contract/cases/*.json` for Go v1 contract changes (`#48` `UNIFI_BROKER_RATE_LIMITED`, `#55` named configuration errors, `#56` one-shot executor exit codes, new v11 diagnostic tools, Mode 3 flags) and run `tests/contract/runner.py` against both static Go binaries across Modes 1, 2, and 3 (100% pass, zero skipped cases, zero secret leakage).
 - [ ] 7.2 Install the built release wheel in an isolated environment (`uv tool run --isolated --no-config --from dist/*.whl`) and verify both `unifi-agent-mcp --version` / `--help` and `unifi-firewall-executor --version` / `--help` plus `gh attestation verify` procedure on a release candidate.
 - [ ] 7.3 Benchmark idle RSS (`<= 20 MiB` per binary, target ~10–15 MiB) and cold start (~10 ms) on Linux `amd64` and record measurements in the PR.
 - [ ] 7.4 Run `python3 scripts/check_estate_identifiers.py`, `gitleaks dir`, `gitleaks git`, and commit-message gitleaks scans; remove legacy Python `src/`, `pyproject.toml`, and `uv.lock` once parity is green and prepare `v1.0.0`.
