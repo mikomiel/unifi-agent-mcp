@@ -1,0 +1,220 @@
+{
+  "cases": [
+    {
+      "id": "traffic-lists:create-request",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_traffic_list_create_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "reason": "Create synthetic IPv6 list",
+        "traffic_list": {
+          "name": "Synthetic V6 Hosts",
+          "type": "IPV6_ADDRESSES",
+          "items": [
+            {"type": "IP_ADDRESS", "value": "2001:db8::10"},
+            {"type": "SUBNET", "value": "2001:db8:1::/48"}
+          ]
+        }
+      },
+      "expect": {
+        "request_id": "${REQUEST_1_ID}",
+        "status": "pending"
+      },
+      "broker_submitted_count": 1,
+      "expect_broker_submitted": {
+        "operation": "traffic_list_create",
+        "site_id": "${SITE_ID}",
+        "list_id": null,
+        "before": null,
+        "after": {
+          "name": "Synthetic V6 Hosts",
+          "type": "IPV6_ADDRESSES"
+        }
+      }
+    },
+    {
+      "id": "traffic-lists:create-refuses-out-of-scope-site",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_traffic_list_create_request",
+      "args": {
+        "site_id": "${OTHER_SITE_ID}",
+        "reason": "Attempt list create on other site",
+        "traffic_list": {
+          "name": "Other Site List",
+          "type": "PORTS",
+          "items": [{"type": "PORT_NUMBER", "value": 443}]
+        }
+      },
+      "error_contains": ["UNIFI_TARGET_REFUSED"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "traffic-lists:update-request-in-scope-user-ref",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_traffic_list_update_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "list_id": "${LIST_ID}",
+        "reason": "Add host to synthetic list",
+        "traffic_list": {
+          "name": "Synthetic Hosts",
+          "type": "IPV4_ADDRESSES",
+          "items": [
+            {"type": "IP_ADDRESS", "value": "192.0.2.10"},
+            {"type": "SUBNET", "value": "198.51.100.0/24"},
+            {"type": "IP_ADDRESS", "value": "192.0.2.20"}
+          ]
+        }
+      },
+      "expect": {
+        "request_id": "${REQUEST_1_ID}",
+        "status": "pending"
+      },
+      "broker_submitted_count": 1,
+      "expect_broker_submitted": {
+        "operation": "traffic_list_update",
+        "list_id": "${LIST_ID}"
+      }
+    },
+    {
+      "id": "traffic-lists:delete-request-unreferenced",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "controller_state": {
+        "policies": []
+      },
+      "tool": "unifi_traffic_list_delete_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "list_id": "${LIST_ID}",
+        "reason": "Delete unreferenced synthetic list"
+      },
+      "expect": {
+        "request_id": "${REQUEST_1_ID}",
+        "status": "pending"
+      },
+      "broker_submitted_count": 1,
+      "expect_broker_submitted": {
+        "operation": "traffic_list_delete",
+        "list_id": "${LIST_ID}",
+        "after": null
+      }
+    },
+    {
+      "id": "traffic-lists:delete-refused-when-referenced",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_traffic_list_delete_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "list_id": "${LIST_ID}",
+        "reason": "Attempt deleting referenced list"
+      },
+      "error_contains": ["UNIFI_TRAFFIC_LIST_REFERENCED"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "traffic-lists:update-refused-when-system-policy-references",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "controller_state": {
+        "policies": [
+          {
+            "id": "${POLICY_SYSTEM_ID}",
+            "name": "System Rule Using List",
+            "enabled": true,
+            "index": 2147483647,
+            "metadata": {"origin": "SYSTEM_DEFINED", "configurable": false},
+            "action": {"type": "ALLOW", "allowReturnTraffic": true},
+            "source": {
+              "zoneId": "${SOURCE_ZONE_ID}",
+              "trafficFilter": {
+                "type": "IP_ADDRESS",
+                "ipAddressFilter": {
+                  "type": "TRAFFIC_MATCHING_LIST",
+                  "matchOpposite": false,
+                  "trafficMatchingListId": "${LIST_ID}"
+                }
+              }
+            },
+            "destination": {"zoneId": "${DEST_ZONE_ID}"},
+            "ipProtocolScope": {"ipVersion": "IPV4"},
+            "loggingEnabled": false
+          }
+        ]
+      },
+      "tool": "unifi_traffic_list_update_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "list_id": "${LIST_ID}",
+        "reason": "Attempt updating system-referenced list",
+        "traffic_list": {
+          "name": "Synthetic Hosts Updated",
+          "type": "IPV4_ADDRESSES",
+          "items": [{"type": "IP_ADDRESS", "value": "192.0.2.10"}]
+        }
+      },
+      "error_contains": ["UNIFI_TRAFFIC_LIST_REFERENCED"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "traffic-lists:scan-incomplete-missing-total",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "controller_faults": {"policy_page_mode": "missing_total"},
+      "tool": "unifi_traffic_list_delete_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "list_id": "${LIST_ID}",
+        "reason": "Delete with missing totalCount"
+      },
+      "error_contains": ["UNIFI_SCAN_INCOMPLETE"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "traffic-lists:scan-incomplete-changing-total",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "controller_faults": {"policy_page_mode": "changing_total"},
+      "tool": "unifi_traffic_list_delete_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "list_id": "${LIST_ID}",
+        "reason": "Delete with changing totalCount"
+      },
+      "error_contains": ["UNIFI_SCAN_INCOMPLETE"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "traffic-lists:scan-incomplete-duplicate-id",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "controller_faults": {"policy_page_mode": "duplicate_id"},
+      "tool": "unifi_traffic_list_delete_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "list_id": "${LIST_ID}",
+        "reason": "Delete with duplicate policy ID"
+      },
+      "error_contains": ["UNIFI_SCAN_INCOMPLETE"],
+      "broker_submitted_count": 0
+    },
+    {
+      "id": "traffic-lists:scan-incomplete-upstream-error",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "controller_faults": {"policy_page_mode": "error_page"},
+      "tool": "unifi_traffic_list_delete_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "list_id": "${LIST_ID}",
+        "reason": "Delete with upstream 503 during scan"
+      },
+      "error_contains": ["UNIFI_SCAN_INCOMPLETE"],
+      "broker_submitted_count": 0
+    }
+  ]
+}
