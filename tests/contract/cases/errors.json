@@ -1,0 +1,167 @@
+{
+  "cases": [
+    {
+      "id": "errors:controller-auth-401",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {"status_by_path": {"/v1/info": 401}},
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_AUTH_FAILED"]
+    },
+    {
+      "id": "errors:controller-auth-403",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {"status_by_path": {"/v1/info": 403}},
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_AUTH_FAILED"]
+    },
+    {
+      "id": "errors:controller-unsupported-404",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {"status_by_path": {"/v1/info": 404}},
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_API_UNSUPPORTED"]
+    },
+    {
+      "id": "errors:controller-rate-limited-429",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {"status_by_path": {"/v1/info": 429}},
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_RATE_LIMITED"]
+    },
+    {
+      "id": "errors:controller-upstream-503",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {"status_by_path": {"/v1/info": 503}},
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_UPSTREAM_UNAVAILABLE"]
+    },
+    {
+      "id": "errors:controller-redirect-refused",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {"redirect_path": "/v1/info"},
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_UPSTREAM_UNAVAILABLE"]
+    },
+    {
+      "id": "errors:controller-oversize-1mib-cap",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {"oversize_path": "/v1/info"},
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_RESPONSE_INVALID"]
+    },
+    {
+      "id": "errors:controller-invalid-json",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {
+        "raw_by_path": {"/v1/info": {"status": 200, "body": "not-json"}}
+      },
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_RESPONSE_INVALID"]
+    },
+    {
+      "id": "errors:controller-non-object-json",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {
+        "raw_by_path": {"/v1/info": {"status": 200, "body": "[]"}}
+      },
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_RESPONSE_INVALID"]
+    },
+    {
+      "id": "errors:controller-empty-sites",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_state": {"sites": []},
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_RESPONSE_INVALID"]
+    },
+    {
+      "id": "errors:controller-tls-pin-mismatch",
+      "kind": "mcp_tool",
+      "profile": "wrong-pin-stdio",
+      "tool": "unifi_config_map",
+      "args": {},
+      "error_contains": ["UNIFI_TLS_FAILED"]
+    },
+    {
+      "id": "errors:input-invalid-negative-offset",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_active_clients",
+      "args": {"offset": -1},
+      "error_contains": ["UNIFI_INPUT_INVALID"]
+    },
+    {
+      "id": "errors:input-invalid-limit-over-200",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_active_clients",
+      "args": {"limit": 201},
+      "error_contains": ["UNIFI_INPUT_INVALID"]
+    },
+    {
+      "id": "errors:input-invalid-blank-trace",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_trace_endpoint",
+      "args": {"identifier": "   "},
+      "error_contains": ["UNIFI_INPUT_INVALID"]
+    },
+    {
+      "id": "errors:broker-refused-403",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "broker_faults": {"status_status": 403},
+      "tool": "unifi_firewall_request_status",
+      "args": {"request_id": "${REQUEST_1_ID}"},
+      "error_contains": ["UNIFI_BROKER_REFUSED"]
+    },
+    {
+      "id": "errors:broker-unavailable-503",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "broker_faults": {"status_status": 503},
+      "tool": "unifi_firewall_request_status",
+      "args": {"request_id": "${REQUEST_1_ID}"},
+      "error_contains": ["UNIFI_BROKER_UNAVAILABLE"]
+    },
+    {
+      "id": "errors:broker-rate-limited-429",
+      "note": "In Python v0.5.1 broker.py maps HTTP 429 to UNIFI_BROKER_UNAVAILABLE. Issue #48 plans UNIFI_BROKER_RATE_LIMITED for a future release.",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "broker_faults": {"status_status": 429},
+      "tool": "unifi_firewall_request_status",
+      "args": {"request_id": "${REQUEST_1_ID}"},
+      "error_contains": ["UNIFI_BROKER_UNAVAILABLE"]
+    },
+    {
+      "id": "errors:broker-invalid-oversize",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "broker_faults": {"oversize_response": true},
+      "tool": "unifi_firewall_request_status",
+      "args": {"request_id": "${REQUEST_1_ID}"},
+      "error_contains": ["UNIFI_BROKER_INVALID"]
+    }
+  ]
+}

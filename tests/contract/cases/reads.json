@@ -1,0 +1,234 @@
+{
+  "cases": [
+    {
+      "id": "reads:readonly-tool-list",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "expect_tools": {
+        "$exact": [
+          "unifi_active_clients",
+          "unifi_config_map",
+          "unifi_firewall_policies",
+          "unifi_trace_endpoint"
+        ]
+      }
+    },
+    {
+      "id": "reads:config-map-envelope-and-allowlist",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_config_map",
+      "args": {},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "observed_at": {"$any": true},
+        "controller": {"application_version": "9.1.120"},
+        "partial": false,
+        "truncated": false,
+        "unavailable_relations": {"$exact": []},
+        "totals": {"sites": 1},
+        "sites": [
+          {
+            "id": "${SITE_ID}",
+            "name": "Lab Site",
+            "internal_reference": "lab-site",
+            "networks": [
+              {
+                "id": "${NETWORK_ID}",
+                "name": "Corp",
+                "vlan_id": 10,
+                "ipv4_subnet": "192.0.2.0/24",
+                "additional_ipv4_subnets": {"$exact": ["198.51.100.0/24"]},
+                "zone_id": "${SOURCE_ZONE_ID}"
+              }
+            ],
+            "zones": [
+              {"id": "${SOURCE_ZONE_ID}", "name": "CorpZone"}
+            ],
+            "devices": [
+              {
+                "id": "${DEVICE_ID}",
+                "name": "CoreGateway",
+                "mac_address": "02:00:00:00:00:01",
+                "features": {"$exact": ["routing", "switching"]},
+                "ports": [
+                  {
+                    "index": 1,
+                    "state": "UP",
+                    "connector": "RJ45",
+                    "speed_mbps": 1000,
+                    "max_speed_mbps": 2500
+                  }
+                ]
+              }
+            ],
+            "totals": {"networks": 2, "zones": 3, "devices": 1}
+          }
+        ],
+        "$absent_keys_recursive": [
+          "unlisted_info_field",
+          "unlisted_site_field",
+          "unlisted_network_field",
+          "unlisted_zone_field",
+          "unlisted_device_field",
+          "unlisted_port_field"
+        ]
+      }
+    },
+    {
+      "id": "reads:config-map-partial-degradation",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {
+        "missing_relations": ["firewall_zones", "device_details"]
+      },
+      "tool": "unifi_config_map",
+      "args": {},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": true,
+        "truncated": false,
+        "unavailable_relations": {"$exact": ["device_details", "firewall_zones"]}
+      }
+    },
+    {
+      "id": "reads:active-clients-envelope-and-inference",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_active_clients",
+      "args": {"query": "alpha", "offset": 0, "limit": 10},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "controller": {"application_version": "9.1.120"},
+        "partial": false,
+        "truncated": false,
+        "unavailable_relations": {"$exact": []},
+        "totals": {"matching": 1, "returned": 1},
+        "pagination": {"offset": 0, "limit": 10},
+        "clients": [
+          {
+            "id": "${CLIENT_ID}",
+            "name": "Workstation-Alpha",
+            "mac_address": "02:00:00:00:00:10",
+            "ip_address": "192.0.2.10",
+            "attachment": {
+              "device_id": "${DEVICE_ID}",
+              "device_name": "CoreGateway"
+            },
+            "network": {
+              "id": "${NETWORK_ID}",
+              "name": "Corp",
+              "vlan_id": 10,
+              "match": "inferred_by_ip_subnet"
+            },
+            "zone": {"id": "${SOURCE_ZONE_ID}", "name": "CorpZone"}
+          }
+        ],
+        "$absent_keys_recursive": ["unlisted_client_field"]
+      }
+    },
+    {
+      "id": "reads:active-clients-pagination-truncated",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_active_clients",
+      "args": {"offset": 0, "limit": 1},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "truncated": true,
+        "totals": {"matching": 2, "returned": 1},
+        "pagination": {"offset": 0, "limit": 1},
+        "clients": {"$length": 1}
+      }
+    },
+    {
+      "id": "reads:firewall-policies-filtered-with-ordering",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_firewall_policies",
+      "args": {
+        "enabled": false,
+        "source_zone_id": "${SOURCE_ZONE_ID}",
+        "destination_zone_id": "${DEST_ZONE_ID}"
+      },
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "truncated": false,
+        "unavailable_relations": {"$exact": []},
+        "totals": {"sites": 1, "policies": 1},
+        "sites": [
+          {
+            "id": "${SITE_ID}",
+            "ordering": {
+              "beforeSystemDefined": {"$exact": []},
+              "afterSystemDefined": {
+                "$exact": ["${POLICY_1_ID}", "${POLICY_2_ID}", "${POLICY_3_ID}"]
+              }
+            },
+            "policies": [
+              {
+                "id": "${POLICY_1_ID}",
+                "name": "Allow App",
+                "enabled": false,
+                "source": {
+                  "zone_id": "${SOURCE_ZONE_ID}",
+                  "zone": {"id": "${SOURCE_ZONE_ID}", "name": "CorpZone"}
+                },
+                "destination": {
+                  "zone_id": "${DEST_ZONE_ID}",
+                  "zone": {"id": "${DEST_ZONE_ID}", "name": "ServerZone"}
+                },
+                "traffic_matching_lists": [
+                  {"id": "${LIST_ID}", "name": "Synthetic Hosts"}
+                ]
+              }
+            ],
+            "totals": {"policies": 4, "matching_policies": 1}
+          }
+        ],
+        "$absent_keys_recursive": ["unlisted_filter_field", "unlisted_list_field"]
+      }
+    },
+    {
+      "id": "reads:firewall-policies-http-transport",
+      "kind": "mcp_tool",
+      "profile": "readonly-http",
+      "tool": "unifi_firewall_policies",
+      "args": {},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "totals": {"sites": 1, "policies": 4}
+      }
+    },
+    {
+      "id": "reads:trace-endpoint-resolves-references",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_trace_endpoint",
+      "args": {"identifier": "192.0.2.10"},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "controller": {"application_version": "9.1.120"},
+        "partial": false,
+        "truncated": false,
+        "unavailable_relations": {"$exact": []},
+        "identifier": "192.0.2.10",
+        "totals": {"matching": 1, "returned": 1},
+        "matches": [
+          {
+            "id": "${CLIENT_ID}",
+            "name": "Workstation-Alpha",
+            "ip_address": "192.0.2.10",
+            "policy_references": [
+              {"site_id": "${SITE_ID}", "id": "${POLICY_1_ID}", "name": "Allow App"}
+            ]
+          }
+        ],
+        "$absent_keys_recursive": ["unlisted_client_field", "unlisted_filter_field"]
+      }
+    }
+  ]
+}
