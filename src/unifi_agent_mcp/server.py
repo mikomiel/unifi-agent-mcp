@@ -8,6 +8,7 @@ import hmac
 import os
 import sys
 from collections.abc import Callable
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -18,7 +19,13 @@ from fastmcp.server.auth import AccessToken, AuthProvider, TokenVerifier, requir
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from ._runtime import parse_bool_env, parse_int_env, read_secret_env, uvicorn_sd_notify
+from ._runtime import (
+    parse_arguments,
+    parse_bool_env,
+    parse_int_env,
+    read_secret_env,
+    uvicorn_sd_notify,
+)
 from .broker import BrokerClient
 from .firewall import (
     CreateRule,
@@ -269,6 +276,7 @@ def create_server(
         raise ValueError("an isolated approval endpoint requires approval")
     mcp = FastMCP(
         "unifi-agent-mcp",
+        version=version("unifi-agent-mcp"),
         auth=auth,
         instructions="Inspect UniFi Network and, when configured, request approval for firewall policy, policy ordering, and traffic matching list changes.",
     )
@@ -341,6 +349,9 @@ def _resolve_runtime(scope_path: str) -> tuple[bool, str, str, int]:
 
 def main() -> int:
     """Serve inspection or approval mode over stdio or HTTP."""
+    parse_arguments(
+        "unifi-agent-mcp", "MCP server for UniFi Network inspection and firewall requests."
+    )
     try:
         scope_path = os.environ.get("UNIFI_FIREWALL_SCOPE_FILE", "").strip()
         isolated, transport, host, port = _resolve_runtime(scope_path)

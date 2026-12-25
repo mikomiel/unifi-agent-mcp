@@ -59,7 +59,15 @@ sudo useradd --system --no-create-home --shell /usr/sbin/nologin unifi-firewall-
 sudo install -d -o root -g root -m 0755 /etc/unifi-agent-mcp
 ```
 
-Install a verified release wheel into an isolated virtual environment (for example under `/usr/local/lib/unifi-agent-mcp`) and expose `unifi-agent-mcp` and `unifi-firewall-executor` under `/usr/local/bin/`.
+Install one exact version from PyPI into an isolated environment and expose both commands under `/usr/local/bin/`:
+
+```sh
+sudo env UV_TOOL_DIR=/usr/local/lib/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/usr/local/lib/uv-python \
+  uv tool install unifi-agent-mcp==X.Y.Z
+unifi-agent-mcp --version
+```
+
+Each GitHub release has the same wheel with a build attestation. Check it with `gh attestation verify` before you install the file on a host without access to PyPI.
 
 ## Step 2: Provision Controller Credentials and TLS Pin
 

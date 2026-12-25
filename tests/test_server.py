@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import contextmanager
+from importlib.metadata import version
 from uuid import UUID
 
 import httpx2
@@ -36,6 +37,17 @@ def test_default_mcp_lists_the_four_inspection_tools() -> None:
         "unifi_firewall_policies",
         "unifi_trace_endpoint",
     }
+
+
+def test_the_server_reports_the_package_version() -> None:
+    api, _ = approval_setup()
+
+    async def server_info():
+        async with Client(create_server(api)) as client:
+            return client.server_info
+
+    info = asyncio.run(server_info())
+    assert (info.name, info.version) == ("unifi-agent-mcp", version("unifi-agent-mcp"))
 
 
 @pytest.mark.parametrize(

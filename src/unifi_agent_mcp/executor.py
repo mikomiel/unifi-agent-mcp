@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ._runtime import parse_strict_int, read_secret_env, sd_notify
+from ._runtime import parse_arguments, parse_strict_int, read_secret_env, sd_notify
 from .broker import BrokerClient, canonical_json
 from .firewall import (
     PROPOSAL_ADAPTER,
@@ -288,6 +288,9 @@ def _restore_signal_handlers(previous: dict[int, Any]) -> None:
 
 def main() -> int:
     """Process the approved broker queue once, or poll repeatedly in daemon mode."""
+    parse_arguments(
+        "unifi-firewall-executor", "Apply firewall changes that an operator approved."
+    )
     try:
         identity = os.environ["UNIFI_BROKER_EXECUTOR_IDENTITY"].strip()
         if not identity:

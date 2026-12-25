@@ -1,11 +1,13 @@
 # Contributing
 
-Use GitHub Issues to report a reproducible defect or propose a feature. Include the UniFi Network version and MCP client when relevant. Use synthetic inputs in examples, tests, and command output. Report vulnerabilities through [the private reporting process](SECURITY.md).
+Use GitHub Issues to report a reproducible defect or propose a feature. Include the UniFi Network version and MCP client when relevant. Use synthetic inputs in examples, tests, and command output. Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities through [the private reporting process](SECURITY.md).
 
 Open pull requests against `main`. Use [Conventional Commits](https://www.conventionalcommits.org/) and explain the user-visible behavior and the checks you ran. Follow the public-content checks in [AGENTS.md](AGENTS.md).
 
-The protected branch requires green CI and independent review of the exact pull request head. Merge Guard may merge approved changes in the paths declared in [.github/merge-guard.toml](.github/merge-guard.toml). A maintainer merges changes to workflows, tests, scripts, dependencies, release manifests, and other guarded paths.
+The protected branch requires green CI and independent review of the exact pull request head. Merge Guard may merge approved changes only in the allowlisted paths declared in [.github/merge-guard.toml](.github/merge-guard.toml): `src/unifi_agent_mcp/**`, `README.md`, `CHANGELOG.md`, `docs/**`, and `openspec/**`. A maintainer merges every other change, including workflows, `.github/**`, tests, scripts, dependencies, release manifests, and root policy files.
 
-Release Please prepares a release pull request from versioned changes. A maintainer approves the exact version and source commit before merging it. The workflow reads the repository secret `RELEASE_PLEASE_TOKEN`.
+Release Please prepares a release pull request from versioned changes. Merging it is the maintainer's approval of the exact version and source commit, and the only approval of a release. The workflow reads the repository secret `RELEASE_PLEASE_TOKEN`.
 
-After the merge, Release Please creates the version tag and a draft GitHub release. Build the wheel from that tag and test it in a clean environment. Upload the approved wheel and its SHA-256 checksum to the draft, then publish it. Publishing makes the assets immutable. [GitHub release management](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+After the merge, Release Please creates the version tag and a draft GitHub release. The tag starts [release.yml](.github/workflows/release.yml), which checks the tag, builds and tests the package, uploads it to PyPI with trusted publishing, attaches the same files to the draft and publishes it. Publishing makes the release immutable. Do not upload a file or publish a draft by hand.
+
+To continue a failed release, run the failed jobs again or run `gh workflow run release.yml --ref vX.Y.Z`. If the code is wrong, release the next version. The [release actions](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md) describe the checks and their refusals.

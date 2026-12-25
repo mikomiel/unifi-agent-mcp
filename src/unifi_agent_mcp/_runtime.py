@@ -2,17 +2,33 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import socket
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Self
 
 _TRUE_VALUES = frozenset({"1", "true", "yes"})
 _FALSE_VALUES = frozenset({"0", "false", "no"})
 _MIN_WATCHDOG_INTERVAL_S = 0.1
+
+
+def parse_arguments(prog: str, description: str) -> None:
+    """Answer `--help` and `--version`; the environment holds all configuration."""
+    parser = argparse.ArgumentParser(
+        prog=prog,
+        description=description,
+        epilog="Configuration comes from the environment. "
+        "See https://github.com/mikomiel/unifi-agent-mcp#readme",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {version('unifi-agent-mcp')}"
+    )
+    parser.parse_args()
 
 
 def parse_bool_env(name: str, *, default: bool = False) -> bool:

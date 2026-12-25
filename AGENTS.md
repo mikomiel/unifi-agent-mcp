@@ -23,6 +23,6 @@ Keep credentials and deployment configuration outside the package. Use synthetic
 
 ## Pull requests
 
-Use an isolated branch and attach exact-head CI evidence to the pull request. The [contribution guide](CONTRIBUTING.md) describes which changes need a maintainer merge. Each release needs maintainer authorization for its version and commit.
+Use an isolated branch and attach exact-head CI evidence to the pull request. The [contribution guide](CONTRIBUTING.md) describes which changes need a maintainer merge. A maintainer authorizes each release by merging its release pull request.
 
 Use [OpenSpec](openspec/config.yaml) to record intended behavior and acceptance checks. Use the [security policy](SECURITY.md) for vulnerability reports. Report checks as PASS, FAIL, NOT RUN, or UNAVAILABLE and distinguish repository changes from deployment evidence.

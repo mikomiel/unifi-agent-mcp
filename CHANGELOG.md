@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.1](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.5.0...v0.5.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* report the package version to MCP clients ([#39](https://github.com/mikomiel/unifi-agent-mcp/issues/39)) ([bd2353c](https://github.com/mikomiel/unifi-agent-mcp/commit/bd2353cdad72e9d40bc1019a3382f0fda3eec544))
+
+## [0.5.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.4.0...v0.5.0) (2026-12-22)
+
+
+### Features
+
+* install the server from PyPI ([#36](https://github.com/mikomiel/unifi-agent-mcp/issues/36)) ([ea2f8f9](https://github.com/mikomiel/unifi-agent-mcp/commit/ea2f8f956a712b7d32ccc32fa0f4b654c1153c71))
+
 ## [0.4.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.3.0...v0.4.0) (2026-12-18)
 
 
