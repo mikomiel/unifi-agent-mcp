@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Language-neutral contract test runner for unifi-agent-mcp and its executor.
 
 Uses only the Python standard library. Exercises target binaries strictly
@@ -295,7 +294,11 @@ class _StdioSession:
         self._stdout_thread = threading.Thread(target=self._drain_stdout, daemon=True)
         self._stderr_thread.start()
         self._stdout_thread.start()
-        self._initialize()
+        try:
+            self._initialize()
+        except BaseException:
+            self.close()
+            raise
 
     def _drain_stderr(self) -> None:
         assert self._proc.stderr is not None
@@ -414,7 +417,11 @@ class _HttpSession:
         )
         self._next_id = 1
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        self._wait_ready()
+        try:
+            self._wait_ready()
+        except BaseException:
+            self.close()
+            raise
 
     def _wait_ready(self) -> None:
         deadline = time.monotonic() + START_TIMEOUT_S

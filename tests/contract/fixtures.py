@@ -344,6 +344,8 @@ def create_ephemeral_pki(base_dir: Path) -> EphemeralPKI:
             "/CN=contract-ca.example.test",
             "-addext",
             "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
         ]
     )
     controller_cert, controller_key = _generate_self_signed_cert(base_dir, "controller")
