@@ -1,0 +1,80 @@
+[
+  {
+    "name": "empty_object",
+    "input_json": "{}",
+    "canonical": "{}",
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  {
+    "name": "empty_array",
+    "input_json": "[]",
+    "canonical": "[]",
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  },
+  {
+    "name": "sorted_nested_keys",
+    "input_json": "{\"z\": 1, \"a\": {\"d\": 4, \"b\": 2}, \"m\": [3, 1, 2]}",
+    "canonical": "{\"a\":{\"b\":2,\"d\":4},\"m\":[3,1,2],\"z\":1}",
+    "sha256": "349556f4424c565628f527672a07407ee415d7b90aaf3d81c2bc79ddf8c864e7"
+  },
+  {
+    "name": "html_chars_literal",
+    "input_json": "{\"expr\": \"a < b && c > d\", \"k&v\": \"<tag>\"}",
+    "canonical": "{\"expr\":\"a < b && c > d\",\"k&v\":\"<tag>\"}",
+    "sha256": "e413518206260a16417ec103477302e101cfb167dbc64b32861b425420780920"
+  },
+  {
+    "name": "escapes_and_controls",
+    "input_json": "{\"s\": \"q\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\"}",
+    "canonical": "{\"s\":\"q\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\"}",
+    "sha256": "68028000af3e54f88dd7722c7ac8bcc468fe8a4316014570c26c86905d163a81"
+  },
+  {
+    "name": "unicode_bmp",
+    "input_json": "{\"pl\": \"za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105 ja\u017a\u0144\", \"fr\": \"caf\u00e9\"}",
+    "canonical": "{\"fr\":\"caf\\u00e9\",\"pl\":\"za\\u017c\\u00f3\\u0142\\u0107 g\\u0119\\u015bl\\u0105 ja\\u017a\\u0144\"}",
+    "sha256": "a67e352d077fd22730b846872289eb8fd081e3e94bf80b36afc47074bab3f946"
+  },
+  {
+    "name": "unicode_astral",
+    "input_json": "{\"emoji\": \"\ud83d\ude80\ud83d\udd25\", \"mix\": \"a\ud83d\ude00z\"}",
+    "canonical": "{\"emoji\":\"\\ud83d\\ude80\\ud83d\\udd25\",\"mix\":\"a\\ud83d\\ude00z\"}",
+    "sha256": "55e06aeec74473517661ecd2c68263c9f90cb6c89997e626c9b0ef48889ca8b6"
+  },
+  {
+    "name": "integers",
+    "input_json": "{\"zero\": 0, \"neg\": -42, \"max_index\": 2147483647, \"big\": 9007199254740993}",
+    "canonical": "{\"big\":9007199254740993,\"max_index\":2147483647,\"neg\":-42,\"zero\":0}",
+    "sha256": "c35f0a570f1c905965b1f63b209eaf8ca2d0c58a2c7702eb8af580af8607bbf8"
+  },
+  {
+    "name": "floats",
+    "input_json": "{\"whole\": 1.0, \"frac\": 1.5, \"neg\": -0.25, \"zero_f\": 0.0, \"neg_zero\": -0.0, \"exp\": 1e+20, \"small\": 1e-05}",
+    "canonical": "{\"exp\":1e+20,\"frac\":1.5,\"neg\":-0.25,\"neg_zero\":-0.0,\"small\":1e-05,\"whole\":1.0,\"zero_f\":0.0}",
+    "sha256": "aba34c24b63084ab98958f045f1e926ea27cce580b95331fdb94cd8921e9134d"
+  },
+  {
+    "name": "bools_and_null",
+    "input_json": "{\"t\": true, \"f\": false, \"n\": null, \"arr\": [true, false, null]}",
+    "canonical": "{\"arr\":[true,false,null],\"f\":false,\"n\":null,\"t\":true}",
+    "sha256": "e663733a1258b354b27c33555c7e393f51caa498f77f2aa6918623e2487d806f"
+  },
+  {
+    "name": "policy_proposal_v11",
+    "input_json": "{\"operation\": \"create\", \"target\": {\"site_id\": \"11111111-1111-4111-8111-111111111111\", \"source_zone\": \"22222222-2222-4222-8222-222222222222\", \"destination_zone\": \"33333333-3333-4333-8333-333333333333\"}, \"policy_id\": null, \"before\": null, \"after\": {\"name\": \"Block guest <test> & caf\u00e9\", \"enabled\": false, \"loggingEnabled\": true, \"reportFlowEnabled\": true, \"action\": {\"type\": \"BLOCK\"}, \"ipProtocolScope\": {\"ipVersion\": \"IPV6\"}, \"source\": {\"zoneId\": \"22222222-2222-4222-8222-222222222222\", \"trafficFilter\": {\"type\": \"IPV6_IID\", \"ipv6IidFilter\": {\"ipv6Iid\": \"::1a2b\", \"matchOpposite\": false}}}, \"destination\": {\"zoneId\": \"33333333-3333-4333-8333-333333333333\", \"trafficFilter\": {\"type\": \"REGION\", \"regionFilter\": {\"regions\": [\"DE\", \"PL\"], \"matchOpposite\": false}}}, \"schedule\": {\"mode\": \"EVERY_WEEK\", \"repeatOnDays\": [\"MONDAY\", \"FRIDAY\"], \"timeFilter\": null}}, \"order\": {\"beforeSystemDefined\": [], \"afterSystemDefined\": []}, \"reason\": \"Synthetic test proposal > 0 & < 10\"}",
+    "canonical": "{\"after\":{\"action\":{\"type\":\"BLOCK\"},\"destination\":{\"trafficFilter\":{\"regionFilter\":{\"matchOpposite\":false,\"regions\":[\"DE\",\"PL\"]},\"type\":\"REGION\"},\"zoneId\":\"33333333-3333-4333-8333-333333333333\"},\"enabled\":false,\"ipProtocolScope\":{\"ipVersion\":\"IPV6\"},\"loggingEnabled\":true,\"name\":\"Block guest <test> & caf\\u00e9\",\"reportFlowEnabled\":true,\"schedule\":{\"mode\":\"EVERY_WEEK\",\"repeatOnDays\":[\"MONDAY\",\"FRIDAY\"],\"timeFilter\":null},\"source\":{\"trafficFilter\":{\"ipv6IidFilter\":{\"ipv6Iid\":\"::1a2b\",\"matchOpposite\":false},\"type\":\"IPV6_IID\"},\"zoneId\":\"22222222-2222-4222-8222-222222222222\"}},\"before\":null,\"operation\":\"create\",\"order\":{\"afterSystemDefined\":[],\"beforeSystemDefined\":[]},\"policy_id\":null,\"reason\":\"Synthetic test proposal > 0 & < 10\",\"target\":{\"destination_zone\":\"33333333-3333-4333-8333-333333333333\",\"site_id\":\"11111111-1111-4111-8111-111111111111\",\"source_zone\":\"22222222-2222-4222-8222-222222222222\"}}",
+    "sha256": "aa20f9b824930b1511a305f89195158c27a027d29833c835a5e3aeff2c016850"
+  },
+  {
+    "name": "traffic_list_proposal",
+    "input_json": "{\"operation\": \"traffic_list_create\", \"site_id\": \"11111111-1111-4111-8111-111111111111\", \"list_id\": null, \"before\": null, \"after\": {\"name\": \"Docs subnets\", \"type\": \"IPV4_ADDRESSES\", \"items\": [{\"type\": \"SUBNET\", \"value\": \"198.51.100.0/24\"}, {\"type\": \"IP_ADDRESS\", \"value\": \"203.0.113.10\"}]}, \"reason\": \"Synthetic traffic list\"}",
+    "canonical": "{\"after\":{\"items\":[{\"type\":\"SUBNET\",\"value\":\"198.51.100.0/24\"},{\"type\":\"IP_ADDRESS\",\"value\":\"203.0.113.10\"}],\"name\":\"Docs subnets\",\"type\":\"IPV4_ADDRESSES\"},\"before\":null,\"list_id\":null,\"operation\":\"traffic_list_create\",\"reason\":\"Synthetic traffic list\",\"site_id\":\"11111111-1111-4111-8111-111111111111\"}",
+    "sha256": "77c14e0e1fb13463946e22bccdba6f30d34f81f6b33f4f494cb81f0502835542"
+  },
+  {
+    "name": "non_ascii_key_order",
+    "input_json": "{\"\u017c\": 1, \"z\": 2, \"a\": 3, \"\u00e9\": 4, \"Z\": 5, \"\ud83d\ude00\": 6}",
+    "canonical": "{\"Z\":5,\"a\":3,\"z\":2,\"\\u00e9\":4,\"\\u017c\":1,\"\\ud83d\\ude00\":6}",
+    "sha256": "e3a8e37955bfc50fbde0ca14003f2aaaf438bfd95c8996616e48eb2ddb5972b1"
+  }
+]
