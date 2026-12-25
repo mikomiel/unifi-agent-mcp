@@ -7,10 +7,18 @@
       "expect_tools": {
         "$exact": [
           "unifi_active_clients",
+          "unifi_audit_firewall",
           "unifi_config_map",
+          "unifi_device_health",
           "unifi_firewall_policies",
-          "unifi_trace_endpoint"
+          "unifi_trace_endpoint",
+          "unifi_traffic_matching_lists",
+          "unifi_wan_vpn_status",
+          "unifi_wifi_and_dns"
         ]
+      },
+      "expect_tool_annotations": {
+        "*": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
       }
     },
     {
@@ -224,11 +232,126 @@
             "ip_address": "192.0.2.10",
             "policy_references": [
               {"site_id": "${SITE_ID}", "id": "${POLICY_1_ID}", "name": "Allow App"}
+            ],
+            "acl_references": [
+              {"site_id": "${SITE_ID}", "id": "a6000000-0000-4000-8000-000000000001", "name": "Allow Workstation ACL", "index": 10000}
             ]
           }
         ],
-        "$absent_keys_recursive": ["unlisted_client_field", "unlisted_filter_field"]
+        "$absent_keys_recursive": ["unlisted_client_field", "unlisted_filter_field", "unlisted_acl_field"]
       }
+    },
+    {
+      "id": "reads:traffic-matching-lists-with-references",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_traffic_matching_lists",
+      "args": {"include_references": true},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "unavailable_relations": {"$exact": []},
+        "sites": [{
+          "id": "${SITE_ID}",
+          "traffic_matching_lists": [{
+            "id": "${LIST_ID}",
+            "name": "Synthetic Hosts",
+            "reference_count": 1,
+            "referencing_policies": [{"id": "${POLICY_1_ID}", "name": "Allow App", "enabled": false, "index": 10000, "origin": "USER_DEFINED"}]
+          }]
+        }],
+        "$absent_keys_recursive": ["unlisted_list_field"]
+      }
+    },
+    {
+      "id": "reads:device-health-with-poe-and-stats",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_device_health",
+      "args": {},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "unavailable_relations": {"$exact": []},
+        "sites": [{
+          "id": "${SITE_ID}",
+          "devices": [{
+            "id": "${DEVICE_ID}",
+            "uptime_seconds": 86400,
+            "cpu_utilization_pct": 12.5,
+            "memory_utilization_pct": 41.2,
+            "uplink_tx_rate_bps": 1200000,
+            "uplink_rx_rate_bps": 3400000,
+            "ports": [{"index": 1, "poe_enabled": true, "poe_state": "SUPPLYING", "poe_power_watts": 4.5}]
+          }]
+        }],
+        "$absent_keys_recursive": ["unlisted_device_field", "unlisted_port_field", "unlisted_stat_field"]
+      }
+    },
+    {
+      "id": "reads:wan-vpn-status-secret-free",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_wan_vpn_status",
+      "args": {},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "unavailable_relations": {"$exact": []},
+        "sites": [{
+          "id": "${SITE_ID}",
+          "wans": [{"name": "Primary WAN", "state": "ONLINE", "ip_address": "198.51.100.2"}],
+          "vpn_servers": [{"name": "Lab VPN", "type": "WIREGUARD", "port": 51820}],
+          "site_to_site_vpn_tunnels": [{"name": "Branch Tunnel", "type": "IPSEC", "state": "UP"}]
+        }],
+        "$absent_keys_recursive": ["privateKey", "preSharedKey", "unlisted_wan_field", "unlisted_vpn_field", "unlisted_tunnel_field"]
+      }
+    },
+    {
+      "id": "reads:wifi-and-dns-secret-free",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_wifi_and_dns",
+      "args": {},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "unavailable_relations": {"$exact": []},
+        "sites": [{
+          "id": "${SITE_ID}",
+          "wifi_broadcasts": [{"name": "LabWiFi", "security_protocol": "WPA3", "network_id": "${NETWORK_ID}"}],
+          "dns_policies": [{"type": "A_RECORD", "domain": "app.example.test", "ipv4_address": "192.0.2.50", "ttl_seconds": 300}],
+          "radius_profiles": [{"name": "LabRADIUS"}]
+        }],
+        "$absent_keys_recursive": ["passphrase", "sharedSecret", "unlisted_wifi_field", "unlisted_dns_field", "unlisted_radius_field"]
+      }
+    },
+    {
+      "id": "reads:audit-firewall-findings",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_audit_firewall",
+      "args": {},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "unavailable_relations": {"$exact": []},
+        "summary": {"high": 2, "warning": 2, "info": 1, "total": 5},
+        "findings": [
+          {"severity": "high", "code": "BROAD_ALLOW_RULE", "object_id": "${POLICY_2_ID}"},
+          {"severity": "warning", "code": "ALLOW_WITHOUT_LOGGING", "object_id": "${POLICY_2_ID}"},
+          {"severity": "info", "code": "DISABLED_POLICY", "object_id": "${POLICY_1_ID}"}
+        ]
+      }
+    },
+    {
+      "id": "reads:audit-firewall-partial-without-acl",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "controller_faults": {"missing_relations": ["acl_rules"]},
+      "tool": "unifi_audit_firewall",
+      "args": {},
+      "expect": {"schema": "unifi-read.v1", "partial": true, "unavailable_relations": {"$exact": ["acl_rules"]}}
     }
   ]
 }

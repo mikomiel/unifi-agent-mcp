@@ -8,8 +8,10 @@ needed.
 from __future__ import annotations
 
 import copy
+import errno
 import json
 import ssl
+import sys
 import threading
 import urllib.parse
 from dataclasses import dataclass, field
@@ -198,6 +200,9 @@ def default_controller_state() -> dict[str, Any]:
                             "connector": "RJ45",
                             "speedMbps": 1000,
                             "maxSpeedMbps": 2500,
+                            "poeEnabled": True,
+                            "poeState": "SUPPLYING",
+                            "poePowerWatts": 4.5,
                             "unlisted_port_field": "dropped-by-allowlist",
                         }
                     ]
@@ -286,6 +291,67 @@ def default_controller_state() -> dict[str, Any]:
             "beforeSystemDefined": [],
             "afterSystemDefined": [POLICY_1_ID, POLICY_2_ID, POLICY_3_ID],
         },
+        "acl_rules": [
+            {
+                "id": "a6000000-0000-4000-8000-000000000001",
+                "name": "Allow Workstation ACL",
+                "enabled": True,
+                "index": 10000,
+                "type": "IPV4",
+                "action": "ALLOW",
+                "networkIdFilter": {"networkIds": [NETWORK_ID]},
+                "sourceFilter": {
+                    "type": "MAC_ADDRESS",
+                    "macAddresses": ["02:00:00:00:00:10"],
+                    "ipAddressesOrSubnets": ["192.0.2.10"],
+                    "unlisted_acl_field": "dropped-by-allowlist",
+                },
+                "metadata": {"origin": "USER_DEFINED", "configurable": True},
+                "unlisted_acl_field": "dropped-by-allowlist",
+            }
+        ],
+        "device_statistics": {
+            DEVICE_ID: {
+                "uptimeSec": 86400, "cpuUtilizationPct": 12.5,
+                "memoryUtilizationPct": 41.2,
+                "uplink": {"txRateBps": 1200000, "rxRateBps": 3400000},
+                "unlisted_stat_field": "dropped-by-allowlist",
+            }
+        },
+        "wans": [{
+            "id": "a6000000-0000-4000-8000-000000000010", "name": "Primary WAN",
+            "enabled": True, "state": "ONLINE", "ipAddress": "198.51.100.2",
+            "unlisted_wan_field": "dropped-by-allowlist",
+        }],
+        "vpn_servers": [{
+            "id": "a6000000-0000-4000-8000-000000000020", "name": "Lab VPN",
+            "type": "WIREGUARD", "enabled": True, "port": 51820,
+            "privateKey": "synthetic-decoy-privkey",
+            "unlisted_vpn_field": "dropped-by-allowlist",
+        }],
+        "vpn_tunnels": [{
+            "id": "a6000000-0000-4000-8000-000000000030", "name": "Branch Tunnel",
+            "type": "IPSEC", "enabled": True, "state": "UP",
+            "preSharedKey": "synthetic-decoy-psk",
+            "unlisted_tunnel_field": "dropped-by-allowlist",
+        }],
+        "wifi_broadcasts": [{
+            "id": "a6000000-0000-4000-8000-000000000040", "name": "LabWiFi",
+            "enabled": True, "securityProtocol": "WPA3", "networkId": NETWORK_ID,
+            "passphrase": "synthetic-decoy-passphrase",
+            "unlisted_wifi_field": "dropped-by-allowlist",
+        }],
+        "dns_policies": [{
+            "id": "a6000000-0000-4000-8000-000000000050", "type": "A_RECORD",
+            "enabled": True, "domain": "app.example.test",
+            "ipv4Address": "192.0.2.50", "ttlSeconds": 300,
+            "unlisted_dns_field": "dropped-by-allowlist",
+        }],
+        "radius_profiles": [{
+            "id": "a6000000-0000-4000-8000-000000000060", "name": "LabRADIUS",
+            "sharedSecret": "synthetic-decoy-radius",
+            "unlisted_radius_field": "dropped-by-allowlist",
+        }],
     }
 
 
@@ -311,16 +377,29 @@ class BrokerFaults:
 
     submit_status: int | None = None
     status_status: int | None = None
+    list_status: int | None = None
     work_status: int | None = None
     raw_submit: dict[str, Any] | None = None
     raw_status: dict[str, Any] | None = None
     status_body: dict[str, Any] | None = None
+    list_body: dict[str, Any] | None = None
     oversize_response: bool = False
 
 
 class _QuietHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(
+            exc, (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)
+        ) or (
+            isinstance(exc, OSError)
+            and exc.errno in (errno.EPIPE, errno.ECONNRESET)
+        ):
+            return
+        super().handle_error(request, client_address)
 
 
 class FakeUniFiServer:
@@ -529,6 +608,21 @@ class FakeUniFiServer:
                 return
             self._send_json(handler, 200, self._page(self.state["devices"], query))
             return
+        if path.startswith(f"{prefix}/devices/") and path.endswith(
+            "/statistics/latest"
+        ):
+            if "device_statistics" in faults.missing_relations:
+                self._send_json(handler, 404, {"error": "not found"})
+                return
+            did = path.removeprefix(f"{prefix}/devices/").removesuffix(
+                "/statistics/latest"
+            )
+            found = self.state["device_statistics"].get(did)
+            if not found:
+                self._send_json(handler, 404, {"error": "not found"})
+                return
+            self._send_json(handler, 200, found)
+            return
         if path.startswith(f"{prefix}/devices/"):
             if "device_details" in faults.missing_relations:
                 self._send_json(handler, 404, {"error": "not found"})
@@ -543,6 +637,33 @@ class FakeUniFiServer:
         if path == f"{prefix}/clients":
             self._send_json(handler, 200, self._page(self.state["clients"], query))
             return
+        if path.startswith(f"{prefix}/clients/"):
+            if "client_details" in faults.missing_relations:
+                self._send_json(handler, 404, {"error": "not found"})
+                return
+            cid = path.rsplit("/", 1)[1]
+            found = next((c for c in self.state["clients"] if c["id"] == cid), None)
+            if not found:
+                self._send_json(handler, 404, {"error": "not found"})
+                return
+            self._send_json(handler, 200, found)
+            return
+        v11_pages = {
+            "acl-rules": ("acl_rules", "acl_rules"),
+            "wans": ("wans", "wans"),
+            "vpn/servers": ("vpn_servers", "vpn_servers"),
+            "vpn/site-to-site-tunnels": ("vpn_tunnels", "site_to_site_vpn_tunnels"),
+            "wifi/broadcasts": ("wifi_broadcasts", "wifi_broadcasts"),
+            "dns/policies": ("dns_policies", "dns_policies"),
+            "radius/profiles": ("radius_profiles", "radius_profiles"),
+        }
+        for suffix, (state_key, relation) in v11_pages.items():
+            if path == f"{prefix}/{suffix}":
+                if relation in faults.missing_relations:
+                    self._send_json(handler, 404, {"error": "not found"})
+                    return
+                self._send_json(handler, 200, self._page(self.state[state_key], query))
+                return
         if path == f"{prefix}/traffic-matching-lists":
             if "traffic_matching_lists" in faults.missing_relations:
                 self._send_json(handler, 404, {"error": "not found"})
@@ -776,6 +897,7 @@ class FakeBrokerServer:
     def _handle(self, handler: BaseHTTPRequestHandler, method: str) -> None:
         parsed = urllib.parse.urlsplit(handler.path)
         path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
         length = int(handler.headers.get("Content-Length", "0") or "0")
         raw_body = handler.rfile.read(length) if length > 0 else b""
         body = json.loads(raw_body.decode("utf-8")) if raw_body else None
@@ -862,6 +984,34 @@ class FakeBrokerServer:
                 rid = path.split("/")[4]
                 self.reported.append((rid, copy.deepcopy(body)))
                 self._send_json(handler, 200, {"recorded": True})
+                return
+
+            if (method, path) == ("GET", "/v1/unifi/requests"):
+                if faults.list_status is not None:
+                    self._send_json(
+                        handler, faults.list_status, {"error": "broker fault"}
+                    )
+                    return
+                if faults.list_body is not None:
+                    self._send_json(handler, 200, faults.list_body)
+                    return
+                items = [{
+                    "request_id": REQUEST_1_ID, "operation": "create",
+                    "status": "approved", "execution_state": "succeeded",
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "expires_at": "2026-12-01T00:05:00Z",
+                    "result": {
+                        "state": "succeeded", "code": "UNIFI_VERIFIED",
+                        "observed_policy_id": POLICY_1_ID, "observed_list_id": None,
+                    },
+                }]
+                status_filter = (query.get("status") or [None])[0]
+                if status_filter is not None:
+                    items = [item for item in items if item["status"] == status_filter]
+                limit_raw = (query.get("limit") or [None])[0]
+                if limit_raw is not None:
+                    items = items[: int(limit_raw)]
+                self._send_json(handler, 200, {"requests": items})
                 return
 
             if method == "GET" and path.startswith("/v1/unifi/requests/"):

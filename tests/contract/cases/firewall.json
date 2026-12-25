@@ -7,9 +7,12 @@
       "expect_tools": {
         "$exact": [
           "unifi_active_clients",
+          "unifi_audit_firewall",
           "unifi_config_map",
+          "unifi_device_health",
           "unifi_firewall_create_request",
           "unifi_firewall_delete_request",
+          "unifi_firewall_list_requests",
           "unifi_firewall_policies",
           "unifi_firewall_reorder_request",
           "unifi_firewall_request_status",
@@ -17,8 +20,21 @@
           "unifi_trace_endpoint",
           "unifi_traffic_list_create_request",
           "unifi_traffic_list_delete_request",
-          "unifi_traffic_list_update_request"
+          "unifi_traffic_list_update_request",
+          "unifi_traffic_matching_lists",
+          "unifi_wan_vpn_status",
+          "unifi_wifi_and_dns"
         ]
+      },
+      "expect_tool_annotations": {
+        "*": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
+        "unifi_firewall_create_request": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+        "unifi_firewall_update_request": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+        "unifi_firewall_delete_request": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+        "unifi_firewall_reorder_request": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+        "unifi_traffic_list_create_request": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+        "unifi_traffic_list_update_request": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+        "unifi_traffic_list_delete_request": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
       }
     },
     {
@@ -308,9 +324,14 @@
       "expect_tools": {
         "$exact": [
           "unifi_active_clients",
+          "unifi_audit_firewall",
           "unifi_config_map",
+          "unifi_device_health",
           "unifi_firewall_policies",
-          "unifi_trace_endpoint"
+          "unifi_trace_endpoint",
+          "unifi_traffic_matching_lists",
+          "unifi_wan_vpn_status",
+          "unifi_wifi_and_dns"
         ]
       }
     },
@@ -321,7 +342,7 @@
       "token": "read",
       "tool": "unifi_firewall_request_status",
       "args": {"request_id": "${REQUEST_1_ID}"},
-      "error_contains": ["Unknown tool"],
+      "error_contains": ["unknown tool"],
       "broker_submitted_count": 0
     },
     {
@@ -334,6 +355,55 @@
       "expect": {
         "request_id": "${REQUEST_1_ID}",
         "status": "approved"
+      }
+    },
+    {
+      "id": "firewall:list-requests-default",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_list_requests",
+      "args": {},
+      "expect": {
+        "requests": [{"request_id": "${REQUEST_1_ID}", "operation": "create", "status": "approved", "execution_state": "succeeded"}]
+      }
+    },
+    {
+      "id": "firewall:list-requests-refuses-zero-limit",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_list_requests",
+      "args": {"limit": 0},
+      "error_contains": ["UNIFI_INPUT_INVALID"]
+    },
+    {
+      "id": "firewall:create-request-v11-extended-selectors",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "tool": "unifi_firewall_create_request",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "reason": "Create rule with v11 region and domain selectors",
+        "rule": {
+          "name": "Extended Selector Rule",
+          "description": "Created disabled",
+          "loggingEnabled": false,
+          "action": {"type": "ALLOW", "allowReturnTraffic": true},
+          "source": {"zoneId": "${SOURCE_ZONE_ID}", "trafficFilter": {"type": "REGION", "regionFilter": {"regions": ["us"]}}},
+          "destination": {"zoneId": "${DEST_ZONE_ID}", "trafficFilter": {"type": "DOMAIN", "domainFilter": {"type": "DOMAINS", "domains": ["API.Example.Test"]}}},
+          "ipProtocolScope": {"ipVersion": "IPV4"}
+        }
+      },
+      "expect": {"request_id": "${REQUEST_1_ID}", "status": "pending"},
+      "broker_submitted_count": 1,
+      "expect_broker_submitted": {
+        "operation": "create",
+        "policy_id": null,
+        "after": {
+          "name": "Extended Selector Rule",
+          "enabled": false,
+          "source": {"zoneId": "${SOURCE_ZONE_ID}", "trafficFilter": {"type": "REGION", "regionFilter": {"regions": {"$exact": ["US"]}}}},
+          "destination": {"zoneId": "${DEST_ZONE_ID}", "trafficFilter": {"type": "DOMAIN", "domainFilter": {"type": "DOMAINS", "domains": {"$exact": ["api.example.test"]}}}}
+        }
       }
     }
   ]

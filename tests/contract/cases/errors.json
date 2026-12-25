@@ -146,13 +146,30 @@
     },
     {
       "id": "errors:broker-rate-limited-429",
-      "note": "In Python v0.5.1 broker.py maps HTTP 429 to UNIFI_BROKER_UNAVAILABLE. Issue #48 plans UNIFI_BROKER_RATE_LIMITED for a future release.",
       "kind": "mcp_tool",
       "profile": "approval-isolated-http",
       "broker_faults": {"status_status": 429},
       "tool": "unifi_firewall_request_status",
       "args": {"request_id": "${REQUEST_1_ID}"},
-      "error_contains": ["UNIFI_BROKER_UNAVAILABLE"]
+      "error_contains": ["UNIFI_BROKER_RATE_LIMITED"]
+    },
+    {
+      "id": "errors:broker-list-requests-unsupported-404",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "broker_faults": {"list_status": 404},
+      "tool": "unifi_firewall_list_requests",
+      "args": {},
+      "error_contains": ["UNIFI_BROKER_UNSUPPORTED"]
+    },
+    {
+      "id": "errors:broker-list-requests-rate-limited-429",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "broker_faults": {"list_status": 429},
+      "tool": "unifi_firewall_list_requests",
+      "args": {},
+      "error_contains": ["UNIFI_BROKER_RATE_LIMITED"]
     },
     {
       "id": "errors:broker-invalid-oversize",

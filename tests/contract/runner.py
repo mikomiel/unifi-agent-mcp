@@ -364,16 +364,21 @@ class _StdioSession:
             raise ContractFailure(f"stdio initialize failed: {resp['error']}")
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
-    def list_tools(self) -> list[str]:
+    def list_tool_details(self) -> dict[str, dict[str, Any]]:
         req_id = self._next_id
         self._next_id += 1
         self._send({"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": {}})
         resp = self._read_response(req_id)
         if "error" in resp:
             raise ContractFailure(f"tools/list failed: {resp['error']}")
-        return sorted(
-            t["name"] for t in resp.get("result", {}).get("tools", []) if "name" in t
-        )
+        return {
+            t["name"]: t
+            for t in resp.get("result", {}).get("tools", [])
+            if "name" in t
+        }
+
+    def list_tools(self) -> list[str]:
+        return sorted(self.list_tool_details())
 
     def call_tool(
         self, name: str, arguments: dict[str, Any], *, token: str | None = None
@@ -485,7 +490,7 @@ class _HttpSession:
             return status, {"error": {"code": status, "message": text}}
         return status, _parse_http_mcp_body(ctype, raw)
 
-    def list_tools(self, *, token: str | None = None) -> list[str]:
+    def list_tool_details(self, *, token: str | None = None) -> dict[str, dict[str, Any]]:
         req_id = self._next_id
         self._next_id += 1
         status, resp = self._post_mcp(
@@ -494,9 +499,14 @@ class _HttpSession:
         )
         if status != 200 or "error" in resp:
             raise ContractFailure(f"HTTP tools/list failed ({status}): {resp}")
-        return sorted(
-            t["name"] for t in resp.get("result", {}).get("tools", []) if "name" in t
-        )
+        return {
+            t["name"]: t
+            for t in resp.get("result", {}).get("tools", [])
+            if "name" in t
+        }
+
+    def list_tools(self, *, token: str | None = None) -> list[str]:
+        return sorted(self.list_tool_details(token=token))
 
     def call_tool(
         self, name: str, arguments: dict[str, Any], *, token: str | None = None
@@ -627,12 +637,29 @@ class ContractRunner:
         session = self._get_session(profile)
         token = self._token_for(profile, case.get("token"))
 
-        if "expect_tools" in case:
+        if "expect_tools" in case or "expect_tool_annotations" in case:
             if isinstance(session, _HttpSession):
-                got_tools = session.list_tools(token=token)
+                details = session.list_tool_details(token=token)
             else:
-                got_tools = session.list_tools()
-            _check(case["expect_tools"], got_tools, "$.tools")
+                details = session.list_tool_details()
+            if "expect_tools" in case:
+                _check(case["expect_tools"], sorted(details), "$.tools")
+            if "expect_tool_annotations" in case:
+                expected = case["expect_tool_annotations"]
+                default_want = expected.get("*")
+                for name, tool in details.items():
+                    want = expected.get(name, default_want)
+                    if want is not None:
+                        _check(
+                            want,
+                            tool.get("annotations"),
+                            f"$.tool_annotations.{name}",
+                        )
+                for name in expected:
+                    if name != "*" and name not in details:
+                        raise ContractFailure(
+                            f"$.tool_annotations.{name}: tool not listed"
+                        )
             return
 
         http_status, response = session.call_tool(
@@ -793,6 +820,17 @@ class ContractRunner:
                     if parsed.get("event") == "unifi.executor.outcome":
                         events.append(parsed)
                 _check(case["expect_outcomes"], events, "$.stderr_outcomes")
+
+            if "expect_executor_errors" in case:
+                errors: list[dict[str, Any]] = []
+                for line in proc.stderr.splitlines():
+                    line = line.strip()
+                    if not line.startswith("{"):
+                        continue
+                    parsed = json.loads(line)
+                    if parsed.get("event") == "unifi.executor.error":
+                        errors.append(parsed)
+                _check(case["expect_executor_errors"], errors, "$.stderr_errors")
 
             if "expect_reported" in case:
                 actual = [
