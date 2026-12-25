@@ -1,0 +1,753 @@
+{
+  "cases": [
+    {
+      "id": "executor:create-policy-with-report-flow-default-true",
+      "kind": "executor",
+      "controller_faults": {"readback_report_flow": true},
+      "check_capability_header": true,
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "create",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "policy_id": null,
+            "before": null,
+            "after": {
+              "action": {"allowReturnTraffic": true, "type": "ALLOW"},
+              "destination": {"zoneId": "${DEST_ZONE_ID}"},
+              "enabled": false,
+              "ipProtocolScope": {"ipVersion": "IPV4"},
+              "loggingEnabled": false,
+              "name": "Created Disabled Rule",
+              "source": {"zoneId": "${SOURCE_ZONE_ID}"}
+            },
+            "order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": [
+                "${POLICY_1_ID}",
+                "${POLICY_2_ID}",
+                "${POLICY_3_ID}"
+              ]
+            },
+            "reason": "Create synthetic disabled rule and verify reportFlowEnabled default"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {
+        "$exact": [
+          ["POST", "/v1/sites/${SITE_ID}/firewall/policies"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "succeeded",
+              "code": "UNIFI_VERIFIED",
+              "observed_policy_id": "${NEW_POLICY_ID}"
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "create",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "observed_policy_id": "${NEW_POLICY_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:update-policy-rejects-non-default-report-flow-false",
+      "kind": "executor",
+      "controller_faults": {"readback_report_flow": false},
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "update",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "policy_id": "${POLICY_2_ID}",
+            "before": {
+              "id": "${POLICY_2_ID}",
+              "name": "Allow Metrics",
+              "enabled": true,
+              "index": 10001,
+              "metadata": {"origin": "USER_DEFINED", "configurable": true},
+              "action": {"type": "ALLOW", "allowReturnTraffic": true},
+              "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+              "destination": {"zoneId": "${DEST_ZONE_ID}"},
+              "ipProtocolScope": {"ipVersion": "IPV4"},
+              "loggingEnabled": false,
+              "description": "Metrics flow"
+            },
+            "after": {
+              "action": {"allowReturnTraffic": true, "type": "ALLOW"},
+              "description": "Metrics flow updated",
+              "destination": {"zoneId": "${DEST_ZONE_ID}"},
+              "enabled": true,
+              "ipProtocolScope": {"ipVersion": "IPV4"},
+              "loggingEnabled": false,
+              "name": "Allow Metrics",
+              "source": {"zoneId": "${SOURCE_ZONE_ID}"}
+            },
+            "order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": [
+                "${POLICY_1_ID}",
+                "${POLICY_2_ID}",
+                "${POLICY_3_ID}"
+              ]
+            },
+            "reason": "Update rule description while controller injects unapproved reportFlowEnabled=false"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "uncertain",
+              "code": "UNIFI_READBACK_UNVERIFIED",
+              "observed_policy_id": "${POLICY_2_ID}"
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "update",
+            "state": "uncertain",
+            "code": "UNIFI_READBACK_UNVERIFIED",
+            "observed_policy_id": "${POLICY_2_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:delete-policy-verified",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "delete",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "policy_id": "${POLICY_2_ID}",
+            "before": {
+              "id": "${POLICY_2_ID}",
+              "name": "Allow Metrics",
+              "enabled": true,
+              "index": 10001,
+              "metadata": {"origin": "USER_DEFINED", "configurable": true},
+              "action": {"type": "ALLOW", "allowReturnTraffic": true},
+              "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+              "destination": {"zoneId": "${DEST_ZONE_ID}"},
+              "ipProtocolScope": {"ipVersion": "IPV4"},
+              "loggingEnabled": false,
+              "description": "Metrics flow"
+            },
+            "after": null,
+            "order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": [
+                "${POLICY_1_ID}",
+                "${POLICY_2_ID}",
+                "${POLICY_3_ID}"
+              ]
+            },
+            "reason": "Delete synthetic metrics rule"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {
+        "$exact": [
+          ["DELETE", "/v1/sites/${SITE_ID}/firewall/policies/${POLICY_2_ID}"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "succeeded",
+              "code": "UNIFI_VERIFIED",
+              "observed_policy_id": "${POLICY_2_ID}"
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "delete",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "observed_policy_id": "${POLICY_2_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:reorder-policies-verified",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "reorder",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": [
+                "${POLICY_1_ID}",
+                "${POLICY_2_ID}",
+                "${POLICY_3_ID}"
+              ]
+            },
+            "after_order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": [
+                "${POLICY_2_ID}",
+                "${POLICY_1_ID}",
+                "${POLICY_3_ID}"
+              ]
+            },
+            "reason": "Swap first two user rules"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {
+        "$exact": [
+          ["PUT", "/v1/sites/${SITE_ID}/firewall/policies/ordering"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "$exact": {
+                "state": "succeeded",
+                "code": "UNIFI_VERIFIED"
+              }
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "reorder",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED"
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:traffic-list-create-verified",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "traffic_list_create",
+            "site_id": "${SITE_ID}",
+            "list_id": null,
+            "before": null,
+            "after": {
+              "name": "Synthetic Ports",
+              "type": "PORTS",
+              "items": [{"type": "PORT_NUMBER", "value": 443}]
+            },
+            "reason": "Create synthetic HTTPS port list"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {
+        "$exact": [
+          ["POST", "/v1/sites/${SITE_ID}/traffic-matching-lists"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "$exact": {
+                "state": "succeeded",
+                "code": "UNIFI_VERIFIED",
+                "observed_list_id": "${NEW_LIST_ID}"
+              }
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "traffic_list_create",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "observed_list_id": "${NEW_LIST_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:traffic-list-delete-verified",
+      "kind": "executor",
+      "controller_state": {"policies": []},
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "traffic_list_delete",
+            "site_id": "${SITE_ID}",
+            "list_id": "${LIST_ID}",
+            "before": {
+              "id": "${LIST_ID}",
+              "name": "Synthetic Hosts",
+              "type": "IPV4_ADDRESSES",
+              "items": [
+                {"type": "IP_ADDRESS", "value": "192.0.2.10"},
+                {"type": "SUBNET", "value": "198.51.100.0/24"}
+              ]
+            },
+            "after": null,
+            "reason": "Delete unreferenced synthetic host list"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {
+        "$exact": [
+          ["DELETE", "/v1/sites/${SITE_ID}/traffic-matching-lists/${LIST_ID}"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "$exact": {
+                "state": "succeeded",
+                "code": "UNIFI_VERIFIED",
+                "observed_list_id": "${LIST_ID}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:refuses-corrupt-ed25519-signature",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "corrupt_signature": true,
+          "proposal": {
+            "operation": "traffic_list_create",
+            "site_id": "${SITE_ID}",
+            "list_id": null,
+            "before": null,
+            "after": {
+              "name": "Rejected List",
+              "type": "PORTS",
+              "items": [{"type": "PORT_NUMBER", "value": 443}]
+            },
+            "reason": "Must be rejected due to corrupt signature"
+          }
+        }
+      ],
+      "expect_exit_code": 1,
+      "stderr_contains": ["UNIFI_GRANT_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {"$exact": []}
+    },
+    {
+      "id": "executor:refuses-wrong-signing-key",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "wrong_key": true,
+          "proposal": {
+            "operation": "traffic_list_create",
+            "site_id": "${SITE_ID}",
+            "list_id": null,
+            "before": null,
+            "after": {
+              "name": "Wrong Key List",
+              "type": "PORTS",
+              "items": [{"type": "PORT_NUMBER", "value": 443}]
+            },
+            "reason": "Must be rejected due to untrusted signing key"
+          }
+        }
+      ],
+      "expect_exit_code": 1,
+      "stderr_contains": ["UNIFI_GRANT_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {"$exact": []}
+    },
+    {
+      "id": "executor:refuses-proposal-digest-mismatch",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "digest_override": "0000000000000000000000000000000000000000000000000000000000000000",
+          "proposal": {
+            "operation": "traffic_list_create",
+            "site_id": "${SITE_ID}",
+            "list_id": null,
+            "before": null,
+            "after": {
+              "name": "Digest Mismatch List",
+              "type": "PORTS",
+              "items": [{"type": "PORT_NUMBER", "value": 443}]
+            },
+            "reason": "Must be rejected due to digest mismatch"
+          }
+        }
+      ],
+      "expect_exit_code": 1,
+      "stderr_contains": ["UNIFI_GRANT_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {"$exact": []}
+    },
+    {
+      "id": "executor:refuses-wrong-executor-identity",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "executor_identity": "other-executor",
+          "proposal": {
+            "operation": "traffic_list_create",
+            "site_id": "${SITE_ID}",
+            "list_id": null,
+            "before": null,
+            "after": {
+              "name": "Wrong Identity List",
+              "type": "PORTS",
+              "items": [{"type": "PORT_NUMBER", "value": 443}]
+            },
+            "reason": "Must be rejected due to wrong executor identity"
+          }
+        }
+      ],
+      "expect_exit_code": 1,
+      "stderr_contains": ["UNIFI_GRANT_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {"$exact": []}
+    },
+    {
+      "id": "executor:refuses-expired-grant",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "issued_at_offset": -120,
+          "expires_at_offset": -60,
+          "proposal": {
+            "operation": "traffic_list_create",
+            "site_id": "${SITE_ID}",
+            "list_id": null,
+            "before": null,
+            "after": {
+              "name": "Expired Grant List",
+              "type": "PORTS",
+              "items": [{"type": "PORT_NUMBER", "value": 443}]
+            },
+            "reason": "Must be rejected due to expired grant"
+          }
+        }
+      ],
+      "expect_exit_code": 1,
+      "stderr_contains": ["UNIFI_GRANT_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {"$exact": []}
+    },
+    {
+      "id": "executor:refuses-ttl-over-90s",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "issued_at_offset": -1,
+          "expires_at_offset": 120,
+          "proposal": {
+            "operation": "traffic_list_create",
+            "site_id": "${SITE_ID}",
+            "list_id": null,
+            "before": null,
+            "after": {
+              "name": "Overlong Grant List",
+              "type": "PORTS",
+              "items": [{"type": "PORT_NUMBER", "value": 443}]
+            },
+            "reason": "Must be rejected because grant TTL exceeds 90 seconds"
+          }
+        }
+      ],
+      "expect_exit_code": 1,
+      "stderr_contains": ["UNIFI_GRANT_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {"$exact": []}
+    },
+    {
+      "id": "executor:refuses-stale-policy-changed",
+      "kind": "executor",
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "update",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "policy_id": "${POLICY_2_ID}",
+            "before": {
+              "id": "${POLICY_2_ID}",
+              "name": "Allow Metrics",
+              "enabled": true,
+              "index": 10001,
+              "metadata": {"origin": "USER_DEFINED", "configurable": true},
+              "action": {"type": "ALLOW", "allowReturnTraffic": true},
+              "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+              "destination": {"zoneId": "${DEST_ZONE_ID}"},
+              "ipProtocolScope": {"ipVersion": "IPV4"},
+              "loggingEnabled": false,
+              "description": "Stale description from earlier preview"
+            },
+            "after": {
+              "action": {"allowReturnTraffic": true, "type": "ALLOW"},
+              "description": "Updated description",
+              "destination": {"zoneId": "${DEST_ZONE_ID}"},
+              "enabled": true,
+              "ipProtocolScope": {"ipVersion": "IPV4"},
+              "loggingEnabled": false,
+              "name": "Allow Metrics",
+              "source": {"zoneId": "${SOURCE_ZONE_ID}"}
+            },
+            "order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": [
+                "${POLICY_1_ID}",
+                "${POLICY_2_ID}",
+                "${POLICY_3_ID}"
+              ]
+            },
+            "reason": "Must refuse because controller rule drifted since preview"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "refused",
+              "code": "UNIFI_POLICY_CHANGED",
+              "observed_policy_id": null
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "update",
+            "state": "refused",
+            "code": "UNIFI_POLICY_CHANGED"
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:uncertain-when-write-ignored-on-readback",
+      "kind": "executor",
+      "controller_faults": {"ignore_write": true},
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "delete",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "policy_id": "${POLICY_2_ID}",
+            "before": {
+              "id": "${POLICY_2_ID}",
+              "name": "Allow Metrics",
+              "enabled": true,
+              "index": 10001,
+              "metadata": {"origin": "USER_DEFINED", "configurable": true},
+              "action": {"type": "ALLOW", "allowReturnTraffic": true},
+              "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+              "destination": {"zoneId": "${DEST_ZONE_ID}"},
+              "ipProtocolScope": {"ipVersion": "IPV4"},
+              "loggingEnabled": false,
+              "description": "Metrics flow"
+            },
+            "after": null,
+            "order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": [
+                "${POLICY_1_ID}",
+                "${POLICY_2_ID}",
+                "${POLICY_3_ID}"
+              ]
+            },
+            "reason": "Report uncertain when delete does not take effect on read-back"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "uncertain",
+              "code": "UNIFI_READBACK_UNVERIFIED",
+              "observed_policy_id": "${POLICY_2_ID}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:recovery-reconciles-without-writing",
+      "kind": "executor",
+      "check_capability_header": true,
+      "controller_state": {
+        "policies": [],
+        "order": {
+          "beforeSystemDefined": [],
+          "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_3_ID}"]
+        }
+      },
+      "recoveries": [
+        {
+          "request_id": "${REQUEST_2_ID}",
+          "proposal": {
+            "operation": "delete",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "policy_id": "${POLICY_2_ID}",
+            "before": {
+              "id": "${POLICY_2_ID}",
+              "name": "Allow Metrics",
+              "enabled": true,
+              "index": 10001,
+              "metadata": {"origin": "USER_DEFINED", "configurable": true},
+              "action": {"type": "ALLOW", "allowReturnTraffic": true},
+              "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+              "destination": {"zoneId": "${DEST_ZONE_ID}"},
+              "ipProtocolScope": {"ipVersion": "IPV4"},
+              "loggingEnabled": false,
+              "description": "Metrics flow"
+            },
+            "after": null,
+            "order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": [
+                "${POLICY_1_ID}",
+                "${POLICY_2_ID}",
+                "${POLICY_3_ID}"
+              ]
+            },
+            "reason": "Reconcile previously applied delete without re-writing controller"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_2_ID}",
+            "outcome": {
+              "state": "succeeded",
+              "code": "UNIFI_VERIFIED",
+              "observed_policy_id": "${POLICY_2_ID}"
+            }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "phase": "reconcile",
+            "request_id": "${REQUEST_2_ID}",
+            "operation": "delete",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "observed_policy_id": "${POLICY_2_ID}"
+          }
+        ]
+      }
+    }
+  ]
+}
