@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -93,6 +94,13 @@ func TestNewConfigAndNonLeak(t *testing.T) {
 		{
 			name:    "plain http url",
 			url:     "http://controller.example.test",
+			key:     secretMarker,
+			timeout: 10,
+			wantErr: "UNIFI_API_NOT_CONFIGURED: UNIFI_NETWORK_URL: must be an HTTPS origin without query, fragment, or credentials",
+		},
+		{
+			name:    "trailing force query",
+			url:     "https://controller.example.test?",
 			key:     secretMarker,
 			timeout: 10,
 			wantErr: "UNIFI_API_NOT_CONFIGURED: UNIFI_NETWORK_URL: must be an HTTPS origin without query, fragment, or credentials",
@@ -254,6 +262,14 @@ func TestRequestErrorsAndBounds(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/info", unifi.CodeAPIUnsupported},
 		{http.MethodGet, "/v1/../secret", unifi.CodeAPIUnsupported},
+		{http.MethodGet, "/v1/%2e%2e/secret", unifi.CodeAPIUnsupported},
+		{http.MethodGet, "/v1/%2E%2E/secret", unifi.CodeAPIUnsupported},
+		{http.MethodGet, "/v1/sites/%2f..", unifi.CodeAPIUnsupported},
+		{http.MethodGet, "/v1/sites/%5c..", unifi.CodeAPIUnsupported},
+		{http.MethodGet, "/v1/sites/%zz", unifi.CodeAPIUnsupported},
+		{http.MethodGet, "/v1/sites?x=1", unifi.CodeAPIUnsupported},
+		{http.MethodGet, "/v1/sites#frag", unifi.CodeAPIUnsupported},
+		{http.MethodGet, `/v1/sites\secret`, unifi.CodeAPIUnsupported},
 		{http.MethodGet, "/v1/redirect", unifi.CodeUpstreamUnavailable},
 		{http.MethodGet, "/v1/401", unifi.CodeAuthFailed},
 		{http.MethodGet, "/v1/403", unifi.CodeAuthFailed},
@@ -310,6 +326,12 @@ func TestGetAllPaginationAndFilterFallback(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"totalCount":1,"data":[{"id":"fallback"}]}`))
+		case "/v1/sites/s1/short":
+			if r.URL.Query().Get("offset") == "0" {
+				_, _ = w.Write([]byte(`{"totalCount":5,"data":[{"id":"a"},{"id":"b"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"totalCount":5,"data":[]}`))
 		case "/v1/sites/s1/authfail":
 			w.WriteHeader(http.StatusUnauthorized)
 		}
@@ -344,6 +366,14 @@ func TestGetAllPaginationAndFilterFallback(t *testing.T) {
 	if _, err := client.GetAllFiltered(t.Context(), "/v1/sites/s1/authfail", "zone.eq('abc')"); unifi.CodeOf(err) != unifi.CodeAuthFailed {
 		t.Fatalf("expected 401 without fallback, got %v", err)
 	}
+
+	short, err := client.GetAll(t.Context(), "/v1/sites/s1/short", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(short.Items) != 2 || short.Total != 5 || !short.Truncated {
+		t.Fatalf("short page = len=%d total=%d truncated=%v, want len=2 total=5 truncated=true", len(short.Items), short.Total, short.Truncated)
+	}
 }
 
 func TestFetchConcurrentOrderDegradeAndCancel(t *testing.T) {
@@ -368,5 +398,14 @@ func TestFetchConcurrentOrderDegradeAndCancel(t *testing.T) {
 		return id, nil
 	}); unifi.CodeOf(err) != unifi.CodeAuthFailed {
 		t.Fatalf("expected %s, got %v", unifi.CodeAuthFailed, err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := unifi.FetchConcurrent(canceledCtx, ids, 2, func(_ context.Context, id string) (string, error) {
+		t.Fatalf("fetch should not run for canceled context (id=%s)", id)
+		return id, nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
