@@ -1,6 +1,7 @@
 package diagnostics
 
 import (
+	"math"
 	"net"
 	"net/netip"
 	"slices"
@@ -40,6 +41,10 @@ func safeACLValue(v any) (any, bool) {
 				continue
 			}
 			sanitized, childTrunc := safeACLValue(item)
+			if k == "prefixLength" && item != nil && sanitized == nil {
+				// Keep non-nil invalid values fail-closed instead of turning into nil (default 48).
+				sanitized = false
+			}
 			out[k] = sanitized
 			if childTrunc {
 				truncated = true
@@ -58,6 +63,11 @@ func safeACLValue(v any) (any, bool) {
 			}
 		}
 		return out, truncated
+	case float64:
+		if math.IsNaN(tv) || math.IsInf(tv, 0) {
+			return nil, false
+		}
+		return tv, false
 	case string, int, int64, bool, nil:
 		return tv, false
 	default:
@@ -113,13 +123,12 @@ func normalizeACLRule(raw map[string]any) (map[string]any, bool) {
 		}
 		switch sv := san.(type) {
 		case map[string]any:
-			if rawMap, ok := rawNF.(map[string]any); ok && len(rawMap) > 0 {
-				out["network_id_filter"] = sv
-			}
+			out["network_id_filter"] = sv
 		case []any:
-			if rawSlice, ok := rawNF.([]any); ok && len(rawSlice) > 0 {
-				out["network_id_filter"] = sv
-			}
+			out["network_id_filter"] = sv
+		default:
+			// Preserve a non-matching sentinel for present scalar/empty values so matching fails closed.
+			out["network_id_filter"] = map[string]any{}
 		}
 	}
 	if setIfACLFilter(out, raw, "source_filter", "sourceFilter") {
@@ -258,7 +267,7 @@ func aclEndpointMatches(filter any, clientIP netip.Addr, hasIP bool, clientMAC n
 			if rawMACs, ok := tv["macAddresses"].([]any); ok && hasMAC {
 				prefixLen := int64(48)
 				validPrefix := true
-				if rawPrefix, hasPrefix := tv["prefixLength"]; hasPrefix {
+				if rawPrefix, hasPrefix := tv["prefixLength"]; hasPrefix && rawPrefix != nil {
 					n, ok := intVal(rawPrefix)
 					if !ok || n < 1 || n > 48 {
 						validPrefix = false

@@ -315,6 +315,8 @@ func TestBuildEndpointTraceACLMACPrefixMatching(t *testing.T) {
 	}{
 		{name: "exact omitted prefixLength", clientMAC: "02:aa:bb:11:22:33", ruleMAC: "02:AA:BB:11:22:33", wantMatch: true},
 		{name: "exact omitted mismatch", clientMAC: "02:aa:bb:11:22:33", ruleMAC: "02:aa:bb:11:22:34", wantMatch: false},
+		{name: "exact null prefixLength", clientMAC: "02:aa:bb:11:22:33", ruleMAC: "02:aa:bb:11:22:33", hasPrefix: true, prefixLen: nil, wantMatch: true},
+		{name: "null prefixLength mismatch", clientMAC: "02:aa:bb:11:22:33", ruleMAC: "02:aa:bb:11:22:34", hasPrefix: true, prefixLen: nil, wantMatch: false},
 		{name: "exact prefixLength 48", clientMAC: "02:aa:bb:11:22:33", ruleMAC: "02:aa:bb:11:22:33", hasPrefix: true, prefixLen: int64(48), wantMatch: true},
 		{name: "OUI prefixLength 24 match", clientMAC: "02:aa:bb:11:22:33", ruleMAC: "02:aa:bb:00:00:00", hasPrefix: true, prefixLen: int64(24), wantMatch: true},
 		{name: "OUI prefixLength 24 reject", clientMAC: "02:aa:bc:11:22:33", ruleMAC: "02:aa:bb:00:00:00", hasPrefix: true, prefixLen: int64(24), wantMatch: false},
@@ -395,6 +397,9 @@ func TestBuildEndpointTraceACLNetworkIdFilterScoping(t *testing.T) {
 		{name: "slice match", clientIP: "192.0.2.130", netFilter: []any{aclTestNet2}, wantMatch: true},
 		{name: "object empty networkIds fail closed", clientIP: "192.0.2.130", netFilter: map[string]any{"networkIds": []any{}}, wantMatch: false},
 		{name: "object unknown key fail closed", clientIP: "192.0.2.130", netFilter: map[string]any{"unlisted": aclTestNet2}, wantMatch: false},
+		{name: "empty string networkIdFilter fail closed", clientIP: "192.0.2.130", netFilter: "", wantMatch: false},
+		{name: "integer networkIdFilter fail closed", clientIP: "192.0.2.130", netFilter: int64(123), wantMatch: false},
+		{name: "bool networkIdFilter fail closed", clientIP: "192.0.2.130", netFilter: true, wantMatch: false},
 	}
 
 	for _, tc := range cases {
@@ -520,6 +525,7 @@ func TestNormalizeACLRulePreservesPortFilterAndStripsSecrets(t *testing.T) {
 		"destinationFilter": map[string]any{
 			"macAddresses": []any{"02:aa:bb:00:00:00"},
 			"prefixLength": int64(24),
+			"portFilter":   []any{int64(80), int64(443)},
 		},
 		"enforcingDeviceFilter": map[string]any{
 			"deviceIds": []any{aclTestDev1},
@@ -543,5 +549,10 @@ func TestNormalizeACLRulePreservesPortFilterAndStripsSecrets(t *testing.T) {
 	}
 	if got := len(src["ipAddressesOrSubnets"].([]any)); got != unifi.MaxSelectorItems {
 		t.Fatalf("ipAddressesOrSubnets len = %d, want %d", got, unifi.MaxSelectorItems)
+	}
+	dst := norm["destination_filter"].(map[string]any)
+	dstPorts, ok := dst["portFilter"].([]any)
+	if !ok || len(dstPorts) != 2 || dstPorts[0] != int64(80) || dstPorts[1] != int64(443) {
+		t.Fatalf("array portFilter not preserved: %+v", dst["portFilter"])
 	}
 }
