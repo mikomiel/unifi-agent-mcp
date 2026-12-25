@@ -9,6 +9,12 @@ import (
 	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
 )
 
+const (
+	testHexSrc  = "a2222222-2222-4222-8222-22222222222a"
+	testHexPol1 = "a4444444-4444-4444-8444-44444444444a"
+	testHexList = "a6666666-6666-4666-8666-66666666666a"
+)
+
 func basePolicy() map[string]any {
 	return map[string]any{
 		"name":              "Synthetic Rule",
@@ -16,7 +22,7 @@ func basePolicy() map[string]any {
 		"loggingEnabled":    true,
 		"reportFlowEnabled": true,
 		"action":            map[string]any{"type": "ALLOW", "allowReturnTraffic": true},
-		"source":            map[string]any{"zoneId": strings.ToUpper(testSrc)},
+		"source":            map[string]any{"zoneId": strings.ToUpper(testHexSrc)},
 		"destination":       map[string]any{"zoneId": testDst},
 		"ipProtocolScope":   map[string]any{"ipVersion": "IPV4"},
 	}
@@ -133,10 +139,10 @@ func TestCanonicalPolicyV051AndExtendedV11(t *testing.T) {
 			tf: map[string]any{
 				"type": "SITE_TO_SITE_VPN_TUNNEL",
 				"siteToSiteVpnTunnelFilter": map[string]any{
-					"siteToSiteVpnTunnelId": strings.ToUpper(testPol1),
+					"siteToSiteVpnTunnelId": strings.ToUpper(testHexPol1),
 				},
 			},
-			wantSub: `"siteToSiteVpnTunnelId":"` + testPol1 + `"`,
+			wantSub: `"siteToSiteVpnTunnelId":"` + testHexPol1 + `"`,
 		},
 		{
 			name:      "site-to-site tunnel multiple uuids",
@@ -405,6 +411,72 @@ func TestCanonicalPolicyRejectionsAndNonLeak(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "year 0000 rejected",
+			mutate: func(p map[string]any) {
+				p["schedule"] = map[string]any{
+					"mode":       "ONE_TIME_ONLY",
+					"date":       "0000-01-01",
+					"timeFilter": map[string]any{"startTime": "08:00", "stopTime": "09:00"},
+				}
+			},
+		},
+		{
+			name: "duplicate subnet after netmask respelling",
+			mutate: func(p map[string]any) {
+				p["source"].(map[string]any)["trafficFilter"] = map[string]any{
+					"type": "IP_ADDRESS",
+					"ipAddressFilter": map[string]any{
+						"type":          "IP_ADDRESSES",
+						"matchOpposite": false,
+						"items": []any{
+							map[string]any{"type": "SUBNET", "value": "192.0.2.0/24"},
+							map[string]any{"type": "SUBNET", "value": "192.0.2.0/255.255.255.0"},
+						},
+					},
+				}
+			},
+		},
+		{
+			name: "non-contiguous ipv4 netmask rejected",
+			mutate: func(p map[string]any) {
+				p["source"].(map[string]any)["trafficFilter"] = map[string]any{
+					"type": "IP_ADDRESS",
+					"ipAddressFilter": map[string]any{
+						"type":          "IP_ADDRESSES",
+						"matchOpposite": false,
+						"items":         []any{map[string]any{"type": "SUBNET", "value": "192.0.2.0/255.0.255.0"}},
+					},
+				}
+			},
+		},
+		{
+			name: "host bits with netmask rejected",
+			mutate: func(p map[string]any) {
+				p["source"].(map[string]any)["trafficFilter"] = map[string]any{
+					"type": "IP_ADDRESS",
+					"ipAddressFilter": map[string]any{
+						"type":          "IP_ADDRESSES",
+						"matchOpposite": false,
+						"items":         []any{map[string]any{"type": "SUBNET", "value": "192.0.2.5/255.255.255.0"}},
+					},
+				}
+			},
+		},
+		{
+			name: "ipv6 dotted mask rejected",
+			mutate: func(p map[string]any) {
+				p["ipProtocolScope"] = map[string]any{"ipVersion": "IPV6"}
+				p["source"].(map[string]any)["trafficFilter"] = map[string]any{
+					"type": "IP_ADDRESS",
+					"ipAddressFilter": map[string]any{
+						"type":          "IP_ADDRESSES",
+						"matchOpposite": false,
+						"items":         []any{map[string]any{"type": "SUBNET", "value": "2001:db8::/255.255.255.0"}},
+					},
+				}
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -482,12 +554,12 @@ func TestCreateEditListRefsAndNormalized(t *testing.T) {
 			"ipAddressFilter": map[string]any{
 				"type":                  "TRAFFIC_MATCHING_LIST",
 				"matchOpposite":         false,
-				"trafficMatchingListId": strings.ToUpper(testList),
+				"trafficMatchingListId": strings.ToUpper(testHexList),
 			},
 			"portFilter": map[string]any{
 				"type":                  "TRAFFIC_MATCHING_LIST",
 				"matchOpposite":         true,
-				"trafficMatchingListId": testPol1,
+				"trafficMatchingListId": testHexPol1,
 			},
 		},
 		"clear": []any{"reportFlowEnabled"},
@@ -502,8 +574,57 @@ func TestCreateEditListRefsAndNormalized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(refs) != 2 || refs[0].Kind != "ip" || refs[0].ListID != testList || refs[1].Kind != "port" || refs[1].ListID != testPol1 {
+	if len(refs) != 2 || refs[0].Kind != "ip" || refs[0].ListID != testHexList || refs[1].Kind != "port" || refs[1].ListID != testHexPol1 {
 		t.Fatalf("unexpected refs: %+v", refs)
+	}
+
+	// Verify Python ip_network(strict=True) subnet spelling parity and normalization.
+	subnetPolicy := basePolicy()
+	subnetPolicy["ipProtocolScope"] = map[string]any{"ipVersion": "IPV4_AND_IPV6"}
+	subnetPolicy["source"].(map[string]any)["trafficFilter"] = map[string]any{
+		"type": "IP_ADDRESS",
+		"ipAddressFilter": map[string]any{
+			"type":          "IP_ADDRESSES",
+			"matchOpposite": false,
+			"items": []any{
+				map[string]any{"type": "SUBNET", "value": "192.0.2.77"},
+				map[string]any{"type": "SUBNET", "value": "2001:DB8::1"},
+				map[string]any{"type": "SUBNET", "value": "192.0.2.0/255.255.255.0"},
+				map[string]any{"type": "SUBNET", "value": "198.51.100.0/0.0.0.255"},
+				map[string]any{"type": "SUBNET", "value": "0.0.0.0/0.0.0.0"},
+				map[string]any{"type": "SUBNET", "value": "203.0.113.7/255.255.255.255"},
+				map[string]any{"type": "SUBNET", "value": "203.0.113.0/024"},
+			},
+		},
+	}
+	canonSubnets, err := policy.CanonicalPolicy(subnetPolicy)
+	if err != nil {
+		t.Fatalf("CanonicalPolicy subnet parity failed: %v", err)
+	}
+	gotItems := canonSubnets["source"].(map[string]any)["trafficFilter"].(map[string]any)["ipAddressFilter"].(map[string]any)["items"].([]any)
+	wantSubnets := []string{
+		"192.0.2.77/32",
+		"2001:db8::1/128",
+		"192.0.2.0/24",
+		"198.51.100.0/24",
+		"0.0.0.0/0",
+		"203.0.113.7/32",
+		"203.0.113.0/24",
+	}
+	for i, want := range wantSubnets {
+		if got := gotItems[i].(map[string]any)["value"]; got != want {
+			t.Fatalf("subnet[%d] = %v, want %q", i, got, want)
+		}
+	}
+	eqSub, err := policy.EqualNormalized(
+		map[string]any{"type": "SUBNET", "value": "192.0.2.0/255.255.255.0"},
+		map[string]any{"type": "SUBNET", "value": "192.0.2.0/24"},
+	)
+	if err != nil || !eqSub {
+		t.Fatalf("EqualNormalized(netmask, cidr) = (%v, %v), want true", eqSub, err)
+	}
+	if canonSubnets["source"].(map[string]any)["zoneId"] != testHexSrc {
+		t.Fatalf("source zoneId not lowercased: %v", canonSubnets["source"].(map[string]any)["zoneId"])
 	}
 
 	// Normalized treats null timeFilter equal to omitted, reorders unordered sets, keeps RuleOrder strict.

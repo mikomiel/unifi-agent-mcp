@@ -63,29 +63,29 @@ func TestCanonicalTrafficListAndProjection(t *testing.T) {
 	}
 
 	proj, err := policy.ListProjection(map[string]any{
-		"id":       strings.ToUpper(testList),
+		"id":       strings.ToUpper(testHexList),
 		"name":     "Hosts",
 		"type":     "IPV4_ADDRESSES",
 		"items":    []any{},
 		"metadata": map[string]any{"extra": "ignored"},
-	}, testList)
+	}, testHexList)
 	if err != nil {
 		t.Fatalf("ListProjection failed: %v", err)
 	}
-	if len(proj) != 4 || proj["id"] != testList {
+	if len(proj) != 4 || proj["id"] != testHexList {
 		t.Fatalf("unexpected projection: %+v", proj)
 	}
-	if _, err := policy.ListProjection(map[string]any{"id": testPol1, "name": "x", "type": "PORTS", "items": []any{}}, testList); unifi.CodeOf(err) != unifi.CodeRuleUnsupported {
+	if _, err := policy.ListProjection(map[string]any{"id": testHexPol1, "name": "x", "type": "PORTS", "items": []any{}}, testHexList); unifi.CodeOf(err) != unifi.CodeRuleUnsupported {
 		t.Fatalf("mismatched ID err = %v, want %s", err, unifi.CodeRuleUnsupported)
 	}
 }
 
 func TestScanReferencesFailClosed(t *testing.T) {
 	matching := map[string]any{
-		"id": testPol1,
+		"id": testHexPol1,
 		"source": map[string]any{
 			"trafficFilter": map[string]any{
-				"ipAddressFilter": map[string]any{"trafficMatchingListId": strings.ToUpper(testList)},
+				"ipAddressFilter": map[string]any{"trafficMatchingListId": strings.ToUpper(testHexList)},
 			},
 		},
 	}
@@ -96,9 +96,9 @@ func TestScanReferencesFailClosed(t *testing.T) {
 			1: {"totalCount": float64(2), "data": []any{unrelated}},
 		},
 	}
-	hits, err := policy.ScanReferences(t.Context(), okAPI, testSite, testList)
-	if err != nil || len(hits) != 1 || hits[0]["id"] != testPol1 {
-		t.Fatalf("ScanReferences = (%v, %v), want [testPol1]", hits, err)
+	hits, err := policy.ScanReferences(t.Context(), okAPI, testSite, testHexList)
+	if err != nil || len(hits) != 1 || hits[0]["id"] != testHexPol1 {
+		t.Fatalf("ScanReferences = (%v, %v), want [testHexPol1]", hits, err)
 	}
 
 	failures := []struct {
@@ -119,7 +119,7 @@ func TestScanReferencesFailClosed(t *testing.T) {
 		}}},
 		{"duplicate policy id case variant", &fakePolicyGetter{pages: map[int]map[string]any{
 			0: {"totalCount": 2, "data": []any{matching}},
-			1: {"totalCount": 2, "data": []any{map[string]any{"id": strings.ToUpper(testPol1)}}},
+			1: {"totalCount": 2, "data": []any{map[string]any{"id": strings.ToUpper(testHexPol1)}}},
 		}}},
 		{"short page", &fakePolicyGetter{pages: map[int]map[string]any{
 			0: {"totalCount": 2, "data": []any{matching}},

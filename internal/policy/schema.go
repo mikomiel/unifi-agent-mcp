@@ -2,12 +2,14 @@ package policy
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"math"
+	"math/bits"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -380,6 +382,18 @@ func parseCanonicalIP(raw any, path string) (netip.Addr, string, error) {
 	return addr, addr.String(), nil
 }
 
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseCanonicalSubnet(raw any, path string) (netip.Prefix, string, error) {
 	s, err := decodeStrictString(raw, path)
 	if err != nil {
@@ -388,10 +402,48 @@ func parseCanonicalSubnet(raw any, path string) (netip.Prefix, string, error) {
 	if strings.ContainsRune(s, '%') {
 		return netip.Prefix{}, "", schemaErr(path, "scoped IPv6 subnets are not supported")
 	}
-	prefix, err := netip.ParsePrefix(s)
-	if err != nil || prefix.Addr().Zone() != "" {
+	addrStr, maskStr, hasSlash := strings.Cut(s, "/")
+	if !hasSlash {
+		addr, err := netip.ParseAddr(addrStr)
+		if err != nil || addr.Zone() != "" {
+			return netip.Prefix{}, "", schemaErr(path, "must be a valid CIDR subnet")
+		}
+		prefix := netip.PrefixFrom(addr, addr.BitLen())
+		return prefix, prefix.String(), nil
+	}
+	if maskStr == "" || strings.ContainsRune(maskStr, '/') {
 		return netip.Prefix{}, "", schemaErr(path, "must be a valid CIDR subnet")
 	}
+	addr, err := netip.ParseAddr(addrStr)
+	if err != nil || addr.Zone() != "" {
+		return netip.Prefix{}, "", schemaErr(path, "must be a valid CIDR subnet")
+	}
+	var prefixBits int
+	if isASCIIDigits(maskStr) {
+		prefixBits, err = strconv.Atoi(maskStr)
+		if err != nil || prefixBits < 0 || prefixBits > addr.BitLen() {
+			return netip.Prefix{}, "", schemaErr(path, "must be a valid CIDR subnet")
+		}
+	} else if addr.Is4() {
+		maskAddr, err := netip.ParseAddr(maskStr)
+		if err != nil || !maskAddr.Is4() {
+			return netip.Prefix{}, "", schemaErr(path, "must be a valid CIDR subnet")
+		}
+		b := maskAddr.As4()
+		m := binary.BigEndian.Uint32(b[:])
+		inv := ^m
+		switch {
+		case inv&(inv+1) == 0:
+			prefixBits = bits.OnesCount32(m)
+		case m&(m+1) == 0:
+			prefixBits = bits.LeadingZeros32(m)
+		default:
+			return netip.Prefix{}, "", schemaErr(path, "must be a valid CIDR subnet")
+		}
+	} else {
+		return netip.Prefix{}, "", schemaErr(path, "must be a valid CIDR subnet")
+	}
+	prefix := netip.PrefixFrom(addr, prefixBits)
 	if prefix.Masked() != prefix {
 		return netip.Prefix{}, "", schemaErr(path, "subnet must not set host bits")
 	}
@@ -465,7 +517,7 @@ func parseISODate(raw any, path string) (string, error) {
 	if !dateRegexp.MatchString(s) {
 		return "", schemaErr(path, "must use YYYY-MM-DD format")
 	}
-	if _, err := time.Parse("2006-01-02", s); err != nil {
+	if parsed, err := time.Parse("2006-01-02", s); err != nil || parsed.Year() < 1 {
 		return "", schemaErr(path, "must be a real calendar date")
 	}
 	return s, nil
