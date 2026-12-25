@@ -1,0 +1,97 @@
+package firewall
+
+import (
+	"context"
+	"io"
+	"time"
+
+	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
+	"github.com/mikomiel/unifi-agent-mcp/internal/runtime"
+	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
+)
+
+// DirectOutcome reports the result of a Mode 3 unsafe direct mutation attempt.
+type DirectOutcome struct {
+	State            string `json:"state"`
+	Code             string `json:"code"`
+	Unscoped         bool   `json:"unscoped"`
+	TargetID         string `json:"target_id,omitempty"`
+	ObservedPolicyID string `json:"observed_policy_id,omitempty"`
+	ObservedListID   string `json:"observed_list_id,omitempty"`
+}
+
+// ExecuteDirect runs one Mode 3 direct write with full re-check, hard blocks,
+// single-write dispatch (no replays), single read-back verification, and JSON audit logging.
+func ExecuteDirect(ctx context.Context, ctrl *Controller, p *policy.Proposal, stderr io.Writer, now func() time.Time) DirectOutcome {
+	if now == nil {
+		now = func() time.Time { return time.Now().UTC() }
+	}
+	targetID := p.TargetID()
+	out := DirectOutcome{
+		Unscoped: ctrl.Unscoped(),
+		TargetID: targetID,
+	}
+	if err := ctrl.Recheck(ctx, p); err != nil {
+		code := unifi.CodeOf(err)
+		if code == "" {
+			code = unifi.CodeRuleUnsupported
+		}
+		out.State = "refused"
+		out.Code = code
+		emitDirectOutcome(stderr, now(), p, out)
+		return out
+	}
+
+	observed := targetID
+	resp, err := ctrl.Send(ctx, p)
+	if err == nil && (p.Operation == policy.OpCreate || p.Operation == policy.OpTrafficListCreate) {
+		if rawID, ok := resp["id"].(string); ok {
+			if normID, perr := policy.ParseUUID(rawID); perr == nil {
+				observed = normID
+			}
+		}
+	}
+	// A failed write response may follow an applied controller change. Verify state once without replay.
+	ok, rbErr := ctrl.ReadBack(ctx, p, observed)
+	if rbErr == nil && ok {
+		out.State = "succeeded"
+		out.Code = unifi.CodeVerified
+	} else {
+		out.State = "uncertain"
+		out.Code = unifi.CodeReadbackUnverified
+	}
+	if p.IsPolicy() && observed != "" {
+		out.ObservedPolicyID = observed
+	} else if p.IsTrafficList() && observed != "" {
+		out.ObservedListID = observed
+	}
+	emitDirectOutcome(stderr, now(), p, out)
+	return out
+}
+
+func emitDirectOutcome(stderr io.Writer, ts time.Time, p *policy.Proposal, out DirectOutcome) {
+	if stderr == nil {
+		return
+	}
+	record := map[string]any{
+		"event":     "unifi.direct.outcome",
+		"level":     outcomeLevel(out.State),
+		"timestamp": ts.UTC().Format(time.RFC3339),
+		"operation": p.Operation,
+		"state":     out.State,
+		"code":      out.Code,
+		"unscoped":  out.Unscoped,
+		"reason":    p.Reason,
+	}
+	if out.TargetID != "" {
+		record["target_id"] = out.TargetID
+	}
+	if out.ObservedPolicyID != "" {
+		record["observed_policy_id"] = out.ObservedPolicyID
+	}
+	if out.ObservedListID != "" {
+		record["observed_list_id"] = out.ObservedListID
+	}
+	// Best-effort audit write on stderr; do not alter mutation outcome reporting.
+	_ = runtime.WriteJSONLine(stderr, record)
+}
