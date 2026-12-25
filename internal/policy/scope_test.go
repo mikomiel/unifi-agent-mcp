@@ -49,6 +49,7 @@ func TestParseScopeAndNonLeak(t *testing.T) {
 		{"bad protected id", `{"traffic_list_sites":["` + testSite + `"],"protected_policy_ids":["` + secretMarker + `"]}`, "protected_policy_ids.0"},
 		{"bad list site", `{"traffic_list_sites":["` + secretMarker + `"]}`, "traffic_list_sites.0"},
 		{"bad exception key", `{"traffic_list_sites":["` + testSite + `"],"traffic_list_exceptions":{"` + secretMarker + `":[]}}`, "traffic_list_exceptions"},
+		{"duplicate normalized exception key", `{"traffic_list_sites":["` + testSite + `"],"traffic_list_exceptions":{"66666666-6666-4666-8666-aaaaaaaaaaaa":[],"66666666-6666-4666-8666-AAAAAAAAAAAA":["` + testPol2 + `"]}}`, "traffic_list_exceptions"},
 		{"bad exception value", `{"traffic_list_sites":["` + testSite + `"],"traffic_list_exceptions":{"` + testList + `":["` + secretMarker + `"]}}`, "traffic_list_exceptions." + testList + ".0"},
 		{"empty scope", `{}`, ""},
 		{"reorder without targets", `{"traffic_list_sites":["` + testSite + `"],"allow_reorder":true}`, "allow_reorder"},
@@ -148,6 +149,17 @@ func TestScopeEnforcementModesAndOrder(t *testing.T) {
 	}
 	if err := policy.ValidateReorder(cur, cur); err == nil {
 		t.Fatal("no-op reorder must be refused")
+	}
+	upperCur := policy.RuleOrder{
+		BeforeSystemDefined: []string{"44444444-4444-4444-8444-AAAAAAAAAAAA", testPol2},
+		AfterSystemDefined:  []string{},
+	}
+	lowerCur := policy.RuleOrder{
+		BeforeSystemDefined: []string{"44444444-4444-4444-8444-aaaaaaaaaaaa", testPol2},
+		AfterSystemDefined:  []string{},
+	}
+	if err := policy.ValidateReorder(lowerCur, upperCur); err == nil {
+		t.Fatal("case-only UUID reorder must be refused as unchanged")
 	}
 }
 

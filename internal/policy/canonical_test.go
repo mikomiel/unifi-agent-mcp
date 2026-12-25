@@ -63,6 +63,40 @@ func TestCanonicalJSONStructAndRejections(t *testing.T) {
 	if string(got) != want {
 		t.Fatalf("struct canonical = %s, want %s", got, want)
 	}
+
+	// Preserve float vs int distinction across Go value inputs (matching Python json.dumps).
+	negZero := math.Copysign(0, -1)
+	goVal := struct {
+		Zero    float64 `json:"zero"`
+		NegZero float64 `json:"neg_zero"`
+		Whole   float64 `json:"whole"`
+		E16     float64 `json:"e16"`
+		E20     float64 `json:"e20"`
+		IntVal  int     `json:"int_val"`
+		Del     string  `json:"del"`
+		Omitted string  `json:"omitted,omitempty"`
+	}{
+		Zero:    0.0,
+		NegZero: negZero,
+		Whole:   1.0,
+		E16:     1e16,
+		E20:     1e20,
+		IntVal:  1,
+		Del:     "a\x7fb",
+	}
+	gotVal, err := policy.CanonicalJSON(goVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantVal := `{"del":"a\u007fb","e16":1e+16,"e20":1e+20,"int_val":1,"neg_zero":-0.0,"whole":1.0,"zero":0.0}`
+	if string(gotVal) != wantVal {
+		t.Fatalf("Go float/DEL canonical mismatch\ngot:  %s\nwant: %s", gotVal, wantVal)
+	}
+	gotMap, err := policy.CanonicalJSON(map[string]float64{"x": 1.0})
+	if err != nil || string(gotMap) != `{"x":1.0}` {
+		t.Fatalf("map float canonical = (%s, %v), want {\"x\":1.0}", gotMap, err)
+	}
+
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		if _, err := policy.CanonicalJSON(map[string]float64{"x": bad}); err == nil {
 			t.Fatalf("expected error for %v", bad)

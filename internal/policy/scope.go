@@ -121,10 +121,22 @@ func (o RuleOrder) Without(policyID string) RuleOrder {
 	return RuleOrder{BeforeSystemDefined: before, AfterSystemDefined: after}
 }
 
-// Equal reports whether two RuleOrders contain identical IDs in identical positions.
+// Equal reports whether two RuleOrders contain the same UUIDs (case-insensitive) in identical positions.
 func (o RuleOrder) Equal(other RuleOrder) bool {
-	return slices.Equal(o.BeforeSystemDefined, other.BeforeSystemDefined) &&
-		slices.Equal(o.AfterSystemDefined, other.AfterSystemDefined)
+	return equalIDs(o.BeforeSystemDefined, other.BeforeSystemDefined) &&
+		equalIDs(o.AfterSystemDefined, other.AfterSystemDefined)
+}
+
+func equalIDs(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateReorder validates that proposed is a non-empty changed permutation of current.
@@ -275,15 +287,27 @@ func ParseScope(data []byte) (*PolicyScope, error) {
 		if isExplicitNull(raw.TrafficListExceptions) {
 			return nil, &ScopeError{Path: "traffic_list_exceptions", Reason: "must be an object"}
 		}
-		var rawExceptions map[string]jsontext.Value
-		if err := json.Unmarshal(raw.TrafficListExceptions, &rawExceptions); err != nil {
+		dec := jsontext.NewDecoder(bytes.NewReader(raw.TrafficListExceptions))
+		openTok, err := dec.ReadToken()
+		if err != nil || openTok.Kind() != '{' {
 			return nil, &ScopeError{Path: "traffic_list_exceptions", Reason: "must be an object"}
 		}
-		for listKey, val := range rawExceptions {
-			normList, err := ParseUUID(listKey)
+		for dec.PeekKind() != '}' {
+			keyTok, err := dec.ReadToken()
+			if err != nil || keyTok.Kind() != '"' {
+				return nil, &ScopeError{Path: "traffic_list_exceptions", Reason: "must be an object"}
+			}
+			normList, err := ParseUUID(keyTok.String())
 			if err != nil {
 				// Do not echo an arbitrary invalid map key in case it holds sensitive input.
 				return nil, &ScopeError{Path: "traffic_list_exceptions", Reason: "keys must be UUIDs"}
+			}
+			if _, dup := scope.TrafficListExceptions[normList]; dup {
+				return nil, &ScopeError{Path: "traffic_list_exceptions", Reason: "duplicate list ID"}
+			}
+			val, err := dec.ReadValue()
+			if err != nil {
+				return nil, &ScopeError{Path: "traffic_list_exceptions." + normList, Reason: "must be an array of UUIDs"}
 			}
 			if isExplicitNull(val) {
 				return nil, &ScopeError{Path: "traffic_list_exceptions." + normList, Reason: "must be an array"}

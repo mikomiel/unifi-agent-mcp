@@ -7,12 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,31 +21,29 @@ import (
 
 type jsonNumber string
 
+type jsonFloat float64
+
 // CanonicalJSON encodes v byte-for-byte identically to Python's
 // json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=True, allow_nan=False).
-// HTML characters (<, >, &) remain literal, non-ASCII runes are lowercase \uXXXX
+// HTML characters (<, >, &) remain literal, code points outside 0x20..0x7E are lowercase \uXXXX
 // (UTF-16 surrogate pairs above U+FFFF), keys sort by Unicode code point, and NaN/Inf fail.
+// Raw JSON ([]byte or jsontext.Value) preserves exact numeric tokens; Go values preserve
+// float32/float64 separately from integer types so 1.0, 0.0, -0.0, and 1e+20 match Python.
 func CanonicalJSON(v any) ([]byte, error) {
-	var raw []byte
+	var (
+		parsed any
+		err    error
+	)
 	switch tv := v.(type) {
 	case jsontext.Value:
-		raw = tv
+		parsed, err = decodeCanonicalRaw(tv)
 	case []byte:
-		raw = tv
+		parsed, err = decodeCanonicalRaw(tv)
 	default:
-		var err error
-		raw, err = json.Marshal(v)
-		if err != nil {
-			return nil, fmt.Errorf("encode value for canonical json: %w", err)
-		}
+		parsed, err = normalizeGoValue(reflect.ValueOf(v))
 	}
-	dec := jsontext.NewDecoder(bytes.NewReader(raw))
-	parsed, err := readCanonicalValue(dec)
 	if err != nil {
 		return nil, err
-	}
-	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("canonical json input contains trailing data")
 	}
 	var buf bytes.Buffer
 	if err := writeCanonicalValue(&buf, parsed); err != nil {
@@ -62,6 +60,169 @@ func ProposalDigest(v any) (string, error) {
 	}
 	sum := sha256.Sum256(canonical)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func decodeCanonicalRaw(raw []byte) (any, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	parsed, err := readCanonicalValue(dec)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("canonical json input contains trailing data")
+	}
+	return parsed, nil
+}
+
+func normalizeGoValue(rv reflect.Value) (any, error) {
+	if !rv.IsValid() {
+		return nil, nil
+	}
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil, nil
+		}
+		rv = rv.Elem()
+	}
+	if rv.Type() == reflect.TypeFor[jsontext.Value]() {
+		return decodeCanonicalRaw(rv.Bytes())
+	}
+	switch rv.Kind() {
+	case reflect.Bool:
+		return rv.Bool(), nil
+	case reflect.String:
+		return rv.String(), nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return jsonNumber(strconv.FormatInt(rv.Int(), 10)), nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return jsonNumber(strconv.FormatUint(rv.Uint(), 10)), nil
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, errors.New("canonical json rejects NaN and Inf numbers")
+		}
+		return jsonFloat(f), nil
+	case reflect.Slice:
+		if rv.IsNil() {
+			return nil, nil
+		}
+		if rv.Type().Elem().Kind() == reflect.Uint8 && rv.Type() == reflect.TypeFor[[]byte]() {
+			return decodeCanonicalRaw(rv.Bytes())
+		}
+		out := make([]any, rv.Len())
+		for i := range rv.Len() {
+			item, err := normalizeGoValue(rv.Index(i))
+			if err != nil {
+				return nil, err
+			}
+			out[i] = item
+		}
+		return out, nil
+	case reflect.Array:
+		out := make([]any, rv.Len())
+		for i := range rv.Len() {
+			item, err := normalizeGoValue(rv.Index(i))
+			if err != nil {
+				return nil, err
+			}
+			out[i] = item
+		}
+		return out, nil
+	case reflect.Map:
+		if rv.IsNil() {
+			return nil, nil
+		}
+		if rv.Type().Key().Kind() != reflect.String {
+			return nil, fmt.Errorf("unsupported canonical json map key type %s", rv.Type().Key())
+		}
+		out := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			k := iter.Key().String()
+			if _, exists := out[k]; exists {
+				return nil, errors.New("canonical json object contains duplicate key")
+			}
+			val, err := normalizeGoValue(iter.Value())
+			if err != nil {
+				return nil, err
+			}
+			out[k] = val
+		}
+		return out, nil
+	case reflect.Struct:
+		out := make(map[string]any)
+		if err := appendStructFields(out, rv); err != nil {
+			return nil, err
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("unsupported canonical json type %s", rv.Type())
+	}
+}
+
+func appendStructFields(out map[string]any, rv reflect.Value) error {
+	rt := rv.Type()
+	for i := range rt.NumField() {
+		sf := rt.Field(i)
+		if sf.PkgPath != "" && !sf.Anonymous {
+			continue
+		}
+		tag := sf.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, omitEmpty, omitZero := parseJSONTag(tag)
+		fv := rv.Field(i)
+		if sf.Anonymous && name == "" && fv.Kind() == reflect.Struct {
+			if err := appendStructFields(out, fv); err != nil {
+				return err
+			}
+			continue
+		}
+		if name == "" {
+			name = sf.Name
+		}
+		if omitEmpty && isEmptyValue(fv) {
+			continue
+		}
+		if omitZero && fv.IsZero() {
+			continue
+		}
+		val, err := normalizeGoValue(fv)
+		if err != nil {
+			return err
+		}
+		out[name] = val
+	}
+	return nil
+}
+
+func parseJSONTag(tag string) (name string, omitEmpty, omitZero bool) {
+	if tag == "" {
+		return "", false, false
+	}
+	parts := strings.Split(tag, ",")
+	name = parts[0]
+	for _, opt := range parts[1:] {
+		switch opt {
+		case "omitempty":
+			omitEmpty = true
+		case "omitzero":
+			omitZero = true
+		}
+	}
+	return name, omitEmpty, omitZero
+}
+
+func isEmptyValue(rv reflect.Value) bool {
+	switch rv.Kind() {
+	case reflect.Array, reflect.Map, reflect.Slice, reflect.String:
+		return rv.Len() == 0
+	case reflect.Pointer, reflect.Interface:
+		return rv.IsNil()
+	default:
+		return rv.IsZero()
+	}
 }
 
 func readCanonicalValue(dec *jsontext.Decoder) (any, error) {
@@ -141,6 +302,12 @@ func writeCanonicalValue(buf *bytes.Buffer, v any) error {
 			return err
 		}
 		buf.WriteString(formatted)
+	case jsonFloat:
+		formatted, err := formatCanonicalFloat(float64(tv))
+		if err != nil {
+			return err
+		}
+		buf.WriteString(formatted)
 	case []any:
 		buf.WriteByte('[')
 		for i, item := range tv {
@@ -190,9 +357,7 @@ func writeCanonicalString(buf *bytes.Buffer, s string) {
 			buf.WriteString(`\r`)
 		case r == '\t':
 			buf.WriteString(`\t`)
-		case r < 0x20:
-			fmt.Fprintf(buf, `\u%04x`, r)
-		case r < 0x80:
+		case r >= 0x20 && r <= 0x7E:
 			buf.WriteByte(byte(r))
 		case r <= 0xFFFF:
 			fmt.Fprintf(buf, `\u%04x`, r)
@@ -212,7 +377,14 @@ func formatCanonicalNumber(raw string) (string, error) {
 		return raw, nil
 	}
 	f, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+	if err != nil {
+		return "", errors.New("canonical json rejects invalid float")
+	}
+	return formatCanonicalFloat(f)
+}
+
+func formatCanonicalFloat(f float64) (string, error) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return "", errors.New("canonical json rejects NaN and Inf numbers")
 	}
 	if f == 0 {
