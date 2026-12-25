@@ -39,23 +39,3 @@ def test_contract_json_files_contain_no_private_key_markers() -> None:
         raw = path.read_text(encoding="utf-8")
         json.loads(raw)
         assert "PRIVATE KEY" not in raw
-
-
-def test_contract_suite_passes_against_python_v051() -> None:
-    server_cmd = runner._resolve_cmd(
-        None,
-        "UNIFI_CONTRACT_SERVER_CMD",
-        "unifi-agent-mcp",
-        "unifi_agent_mcp.server",
-    )
-    executor_cmd = runner._resolve_cmd(
-        None,
-        "UNIFI_CONTRACT_EXECUTOR_CMD",
-        "unifi-firewall-executor",
-        "unifi_agent_mcp.executor",
-    )
-    cases = runner.load_cases()
-    with runner.ContractRunner(server_cmd, executor_cmd) as suite:
-        results = suite.run_cases(cases)
-    failures = [r for r in results if r["status"] != "PASS"]
-    assert not failures, json.dumps(failures, indent=2)

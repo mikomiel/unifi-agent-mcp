@@ -61,6 +61,9 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/unifi-firewall-executor" ./cmd/unifi-firewall-executor
           "$RUNNER_TEMP/unifi-agent-mcp" --version
           "$RUNNER_TEMP/unifi-firewall-executor" --version
+          python3 tests/contract/runner.py \
+            --server-cmd "$RUNNER_TEMP/unifi-agent-mcp" \
+            --executor-cmd "$RUNNER_TEMP/unifi-firewall-executor"
       - name: Check and build the package
         if: hashFiles('pyproject.toml') != ''
         run: |

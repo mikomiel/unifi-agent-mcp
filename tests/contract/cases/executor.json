@@ -60,6 +60,7 @@
         "$exact": [
           {
             "event": "unifi.executor.outcome",
+            "level": "info",
             "phase": "execute",
             "request_id": "${REQUEST_1_ID}",
             "operation": "create",
@@ -120,7 +121,7 @@
           }
         }
       ],
-      "expect_exit_code": 0,
+      "expect_exit_code": 1,
       "expect_reported": {
         "$exact": [
           {
@@ -137,6 +138,7 @@
         "$exact": [
           {
             "event": "unifi.executor.outcome",
+            "level": "error",
             "phase": "execute",
             "request_id": "${REQUEST_1_ID}",
             "operation": "update",
@@ -609,6 +611,7 @@
         "$exact": [
           {
             "event": "unifi.executor.outcome",
+            "level": "warning",
             "phase": "execute",
             "request_id": "${REQUEST_1_ID}",
             "operation": "update",
@@ -659,7 +662,7 @@
           }
         }
       ],
-      "expect_exit_code": 0,
+      "expect_exit_code": 1,
       "expect_reported": {
         "$exact": [
           {
@@ -669,6 +672,20 @@
               "code": "UNIFI_READBACK_UNVERIFIED",
               "observed_policy_id": "${POLICY_2_ID}"
             }
+          }
+        ]
+      },
+      "expect_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.executor.outcome",
+            "level": "error",
+            "phase": "execute",
+            "request_id": "${REQUEST_1_ID}",
+            "operation": "delete",
+            "state": "uncertain",
+            "code": "UNIFI_READBACK_UNVERIFIED",
+            "observed_policy_id": "${POLICY_2_ID}"
           }
         ]
       }
@@ -748,6 +765,24 @@
           }
         ]
       }
+    },
+    {
+      "id": "executor:broker-unreachable-exits-1-with-structured-error",
+      "kind": "executor",
+      "broker_faults": {"work_status": 503},
+      "expect_exit_code": 1,
+      "expect_executor_errors": {
+        "$exact": [
+          {
+            "event": "unifi.executor.error",
+            "level": "error",
+            "code": "UNIFI_BROKER_UNAVAILABLE",
+            "http_status": 503
+          }
+        ]
+      },
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {"$exact": []}
     }
   ]
 }
