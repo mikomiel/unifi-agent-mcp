@@ -95,6 +95,10 @@ func newFakeDiagAPI() *fakeDiagAPI {
 				},
 				Total: 1,
 			},
+			base + "/acl-rules": {
+				Items: []map[string]any{},
+				Total: 0,
+			},
 			base + "/firewall/policies": {
 				Items: []map[string]any{
 					{
