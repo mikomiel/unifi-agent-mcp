@@ -29,9 +29,9 @@ jobs:
           assert policy["repository"]["name"] == "mikomiel/unifi-agent-mcp"
           assert policy["review"]["carry_unchanged_diff"] is False
           for filename in (
-              "LICENSE", "README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md",
-              "openspec/config.yaml", "release-please-config.json",
-              ".release-please-manifest.json",
+              "LICENSE", "README.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md",
+              "SECURITY.md", "AGENTS.md", "openspec/config.yaml",
+              "release-please-config.json", ".release-please-manifest.json",
           ):
               assert Path(filename).is_file(), filename
           PY
@@ -46,35 +46,23 @@ jobs:
           uv build --no-sources
           uv tool run --isolated --no-config --from dist/*.whl -- unifi-agent-mcp --version
 
+  # The scan of the tree, the whole history and the commit messages.
+  shared-scan:
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@ab562b9990d0bbd66c42ed98574b9a68d4cfe1cc # v0.18.0
+    with:
+      check-identifiers: true
+
+  # The required check. Without `always()` a failed scan skips this job, and GitHub accepts a skipped job.
   public-content:
+    needs: shared-scan
+    if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Scan public tree, patches and commit messages
-        shell: bash
-        run: |
-          set -euo pipefail
-          scan_dir=$(mktemp -d)
-          curl --fail --location --silent --show-error --max-time 60 \
-            --max-filesize 33554432 \
-            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
-            --output "$scan_dir/gitleaks.tar.gz"
-          printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' \
-            "$scan_dir/gitleaks.tar.gz" | sha256sum --check -
-          tar --extract --gzip --file "$scan_dir/gitleaks.tar.gz" --directory "$scan_dir" gitleaks
-          "$scan_dir/gitleaks" git --redact=100 --no-banner --log-opts='--all' .
-          "$scan_dir/gitleaks" dir --redact=100 --no-banner .
-          git log --all --format=%B | "$scan_dir/gitleaks" stdin --redact=100 --no-banner
-          python3 scripts/check_estate_identifiers.py
-          mkdir "$scan_dir/history"
-          git log --all --format=%B --patch > "$scan_dir/history/commits.txt"
-          scanner="$PWD/scripts/check_estate_identifiers.py"
-          (cd "$scan_dir/history" && python3 "$scanner")
+      - name: Require the shared scan to succeed
+        env:
+          SCAN_RESULT: ${{ needs.shared-scan.result }}
+        run: test "$SCAN_RESULT" = success
 
   dependency-review:
     if: github.event_name == 'pull_request'
@@ -85,6 +73,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
           comment-summary-in-pr: never
