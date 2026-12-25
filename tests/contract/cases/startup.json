@@ -1,0 +1,202 @@
+{
+  "cases": [
+    {
+      "id": "startup:http-health-unauthenticated-readonly",
+      "kind": "http_health",
+      "profile": "readonly-http",
+      "expect": {
+        "$exact": {
+          "status": "ok",
+          "service": "unifi-agent-mcp"
+        }
+      },
+      "expect_post_status": 405
+    },
+    {
+      "id": "startup:http-health-unauthenticated-bearer-mode",
+      "kind": "http_health",
+      "profile": "approval-bearer-http",
+      "expect": {
+        "$exact": {
+          "status": "ok",
+          "service": "unifi-agent-mcp"
+        }
+      },
+      "expect_post_status": 405
+    },
+    {
+      "id": "startup:refuses-missing-controller-url",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_API_NOT_CONFIGURED"],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-plain-http-controller-url",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "http://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_API_NOT_CONFIGURED"],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-missing-api-key",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_API_NOT_CONFIGURED"]
+    },
+    {
+      "id": "startup:refuses-empty-pinned-cert-file",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${EMPTY_FILE}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_TLS_FAILED"],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-readonly-with-bearer-token",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_MCP_READ_TOKEN": "${READ_TOKEN}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${READ_TOKEN}", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-readonly-isolated-without-scope",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_MCP_ISOLATED_APPROVAL": "1"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"]
+    },
+    {
+      "id": "startup:refuses-readonly-http-non-loopback",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_MCP_TRANSPORT": "streamable-http",
+        "UNIFI_MCP_HOST": "0.0.0.0"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"]
+    },
+    {
+      "id": "startup:refuses-isolated-approval-with-bearer-token",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_ISOLATED_APPROVAL": "1",
+        "UNIFI_MCP_READ_TOKEN_FILE": "${READ_TOKEN_FILE}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${READ_TOKEN}"]
+    },
+    {
+      "id": "startup:refuses-isolated-approval-non-loopback",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_ISOLATED_APPROVAL": "1",
+        "UNIFI_MCP_HOST": "0.0.0.0"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"]
+    },
+    {
+      "id": "startup:refuses-bearer-approval-on-stdio",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_TRANSPORT": "stdio"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"]
+    },
+    {
+      "id": "startup:refuses-bearer-approval-non-loopback",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_HOST": "0.0.0.0",
+        "UNIFI_MCP_ALLOW_UNAUTHENTICATED": "1"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"]
+    },
+    {
+      "id": "startup:refuses-secret-env-and-file-both-set",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_API_KEY_FILE": "${API_KEY_FILE}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-approval-missing-broker-mtls",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_ISOLATED_APPROVAL": "1",
+        "UNIFI_BROKER_URL": "https://broker.example.test"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_BROKER_CONFIG"]
+    },
+    {
+      "id": "startup:refuses-unreadable-scope-file",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${MISSING_FILE}",
+        "UNIFI_MCP_ISOLATED_APPROVAL": "1"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG"]
+    },
+    {
+      "id": "startup:refuses-invalid-executor-config",
+      "kind": "startup_refusal",
+      "target": "executor",
+      "env": {},
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_EXECUTOR_CONFIG"]
+    }
+  ]
+}
