@@ -85,7 +85,7 @@ func buildBearerTestServer(t *testing.T, transport string) (loadedConfig, *mcp.S
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- serveHTTP(ctx, cfg, ln, buildHTTPHandler(cfg, readSrv, fullSrv), &stderr, nil)
+		done <- serveHTTP(ctx, cfg, ln, readSrv, fullSrv, &stderr, nil)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -416,6 +416,107 @@ func TestSSETransport(t *testing.T) {
 	}
 }
 
+func TestSSEShutdownCancelsActiveStream(t *testing.T) {
+	fx := buildMCPFixtures(t)
+	scopeRaw, err := os.ReadFile(fx.scopeFile)
+	if err != nil {
+		t.Fatalf("read scope: %v", err)
+	}
+	scope, err := policy.ParseScope(scopeRaw)
+	if err != nil {
+		t.Fatalf("parse scope: %v", err)
+	}
+	apiCfg, err := unifi.NewConfig("https://controller.example.test", testAPIKey, "", unifi.DefaultTimeoutSeconds, "UNIFI_NETWORK_API_KEY")
+	if err != nil {
+		t.Fatalf("unifi config: %v", err)
+	}
+	readClient, err := unifi.NewClient(apiCfg)
+	if err != nil {
+		t.Fatalf("unifi client: %v", err)
+	}
+	brokerCfg, err := broker.ConfigFromEnv(mapEnv(baseApprovalEnv(fx)))
+	if err != nil {
+		readClient.CloseIdleConnections()
+		t.Fatalf("broker config: %v", err)
+	}
+	brkClient, err := broker.NewClient(brokerCfg)
+	if err != nil {
+		readClient.CloseIdleConnections()
+		t.Fatalf("broker client: %v", err)
+	}
+	cfg := loadedConfig{
+		mode:             modeApprovalBearer,
+		scopeLoaded:      true,
+		transport:        "sse",
+		host:             "127.0.0.1",
+		requireLoopback:  true,
+		timeout:          10 * time.Second,
+		readTokenHash:    sha256.Sum256([]byte(testReadTok)),
+		requestTokenHash: sha256.Sum256([]byte(testReqTok)),
+		readAPI:          readClient,
+		ctrl:             firewall.NewController(readClient, scope, policy.ScopeOptions{}),
+		broker:           brkClient,
+	}
+	defer cfg.close()
+
+	var stderr bytes.Buffer
+	readSrv, fullSrv, err := buildServers(cfg, &stderr)
+	if err != nil {
+		t.Fatalf("buildServers: %v", err)
+	}
+	ln, err := listen(context.Background(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- serveHTTP(ctx, cfg, ln, readSrv, fullSrv, &stderr, nil)
+	}()
+
+	reqCtx, reqCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer reqCancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+ln.Addr().String()+"/sse", nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("new GET /sse: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testReadTok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /sse: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	reader := bufio.NewReader(resp.Body)
+	var endpoint string
+	for endpoint == "" {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			cancel()
+			t.Fatalf("read endpoint: %v", err)
+		}
+		if data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {
+			endpoint = strings.TrimSpace(data)
+		}
+	}
+
+	// Cancel server while GET /sse is still open; shutdown must succeed quickly without waiting 30s.
+	started := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serveHTTP returned error on SSE shutdown: %v", err)
+		}
+		if elapsed := time.Since(started); elapsed > 3*time.Second {
+			t.Fatalf("SSE shutdown took %v, want < 3s", elapsed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveHTTP did not shut down promptly with active SSE stream")
+	}
+}
+
 type fakeListener struct {
 	addr   net.Addr
 	closed bool
@@ -427,7 +528,7 @@ func (f *fakeListener) Addr() net.Addr            { return f.addr }
 
 func TestServeHTTPRefusesNonLoopbackPostBind(t *testing.T) {
 	fl := &fakeListener{addr: &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 8080}}
-	err := serveHTTP(context.Background(), loadedConfig{mode: modeApprovalBearer}, fl, http.NotFoundHandler(), io.Discard, nil)
+	err := serveHTTPHandler(context.Background(), loadedConfig{mode: modeApprovalBearer}, fl, http.NotFoundHandler(), nil, io.Discard, nil)
 	if err == nil {
 		t.Fatal("expected error for non-loopback resolved listener")
 	}
@@ -468,9 +569,9 @@ func TestSDNotifyLifecycle(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- serveHTTP(ctx, loadedConfig{mode: modeReadOnly, timeout: 10 * time.Second}, ln, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		done <- serveHTTPHandler(ctx, loadedConfig{mode: modeReadOnly, timeout: 10 * time.Second}, ln, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
-		}), io.Discard, notify)
+		}), nil, io.Discard, notify)
 	}()
 
 	buf := make([]byte, 128)
@@ -511,12 +612,26 @@ func TestHelpers(t *testing.T) {
 	if got := writeTimeout(60 * time.Second); got != 210*time.Second {
 		t.Fatalf("writeTimeout(60s) = %v, want 210s", got)
 	}
+	if got := serverWriteTimeout("sse", 10*time.Second); got != 0 {
+		t.Fatalf("serverWriteTimeout(sse, 10s) = %v, want 0", got)
+	}
+	if got := serverWriteTimeout("streamable-http", 10*time.Second); got != 120*time.Second {
+		t.Fatalf("serverWriteTimeout(streamable-http, 10s) = %v, want 120s", got)
+	}
+	sseSrv := newHTTPServer(loadedConfig{transport: "sse", timeout: 10 * time.Second}, http.NotFoundHandler(), io.Discard)
+	if sseSrv.WriteTimeout != 0 {
+		t.Fatalf("SSE http.Server.WriteTimeout = %v, want 0", sseSrv.WriteTimeout)
+	}
+	streamSrv := newHTTPServer(loadedConfig{transport: "streamable-http", timeout: 10 * time.Second}, http.NotFoundHandler(), io.Discard)
+	if streamSrv.WriteTimeout != 120*time.Second {
+		t.Fatalf("streamable-http http.Server.WriteTimeout = %v, want 120s", streamSrv.WriteTimeout)
+	}
 	for _, host := range []string{"127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost", "LOCALHOST"} {
 		if !isLoopbackHost(host) {
 			t.Errorf("isLoopbackHost(%q) = false, want true", host)
 		}
 	}
-	for _, host := range []string{"", "0.0.0.0", "192.0.2.1", "2001:db8::1", "localhost.example.test", "[127.0.0.1"} {
+	for _, host := range []string{"", "0.0.0.0", "192.0.2.1", "2001:db8::1", "localhost.example.test", "[127.0.0.1", "[127.0.0.1]"} {
 		if isLoopbackHost(host) {
 			t.Errorf("isLoopbackHost(%q) = true, want false", host)
 		}

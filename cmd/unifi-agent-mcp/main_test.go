@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -331,6 +332,21 @@ func TestLoadConfigModes(t *testing.T) {
 			if cfg.mode != modeApprovalBearer || cfg.transport != "streamable-http" || !cfg.requireLoopback || cfg.broker == nil {
 				cfg.close()
 				t.Fatalf("host %q unexpected config: %+v", host, cfg)
+			}
+			if host == "[::1]" {
+				if cfg.host != "::1" {
+					cfg.close()
+					t.Fatalf("normalized host = %q, want %q", cfg.host, "::1")
+				}
+				joined := net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
+				if joined != "[::1]:8080" {
+					cfg.close()
+					t.Fatalf("JoinHostPort = %q, want [::1]:8080", joined)
+				}
+				if _, _, err := net.SplitHostPort(joined); err != nil {
+					cfg.close()
+					t.Fatalf("SplitHostPort(%q) failed: %v", joined, err)
+				}
 			}
 			cfg.close()
 		}

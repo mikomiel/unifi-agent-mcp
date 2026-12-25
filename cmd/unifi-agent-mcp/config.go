@@ -125,6 +125,7 @@ func loadConfig(flags cliFlags, env runtime.Env) (loadedConfig, error) {
 	if host == "" {
 		host = defaultMCPHost
 	}
+	host = normalizeHost(host)
 	port, err := runtime.ParseInt(env, "UNIFI_MCP_PORT", unifi.CodeMCPConfig, defaultMCPPort, 1, 65535, "")
 	if err != nil {
 		return loadedConfig{}, err

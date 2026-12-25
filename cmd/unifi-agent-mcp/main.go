@@ -95,8 +95,7 @@ func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.
 		_, _ = fmt.Fprintln(stderr, err.Error())
 		return 1
 	}
-	handler := buildHTTPHandler(cfg, readServer, fullServer)
-	if err := serveHTTP(ctx, cfg, listener, handler, stderr, notify); err != nil {
+	if err := serveHTTP(ctx, cfg, listener, readServer, fullServer, stderr, notify); err != nil {
 		_, _ = fmt.Fprintln(stderr, err.Error())
 		if _, ok := errors.AsType[*runtime.ConfigError](err); ok {
 			return 2
