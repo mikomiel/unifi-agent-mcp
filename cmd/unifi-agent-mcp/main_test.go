@@ -74,3 +74,19 @@ func TestRun(t *testing.T) {
 		})
 	}
 }
+
+func TestVersionOverride(t *testing.T) {
+	prev := version
+	t.Cleanup(func() { version = prev })
+	for _, raw := range []string{"1.2.3", "v1.2.3"} {
+		version = raw
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"--version"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("run(--version) with %q code = %d, stderr=%q", raw, code, stderr.String())
+		}
+		want := "unifi-agent-mcp 1.2.3\n"
+		if stdout.String() != want {
+			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+		}
+	}
+}
