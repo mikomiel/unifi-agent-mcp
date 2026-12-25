@@ -158,10 +158,11 @@ func ScanReferences(ctx context.Context, api PolicyGetter, siteID, listID string
 			if !ok || id == "" {
 				return nil, scanIncomplete("a page holds a policy that cannot be read")
 			}
-			if _, dup := known[id]; dup {
+			normID := strings.ToLower(id)
+			if _, dup := known[normID]; dup {
 				return nil, scanIncomplete("a policy appeared on two pages")
 			}
-			known[id] = struct{}{}
+			known[normID] = struct{}{}
 			policies = append(policies, obj)
 		}
 		if len(policies) == total {

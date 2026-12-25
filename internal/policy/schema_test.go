@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"bytes"
+	json "encoding/json/v2"
 	"strings"
 	"testing"
 
@@ -442,6 +443,22 @@ func TestCanonicalPolicyRejectionsAndNonLeak(t *testing.T) {
 	if _, err := policy.CanonicalPolicy(floatPort); err == nil {
 		t.Fatal("expected float 443.0 port to be rejected")
 	}
+
+	// DecodeStrictObject must never echo arbitrary/unknown key names in error paths.
+	for _, malformed := range []string{
+		`{"name":{"` + secretMarker + `":1e999}}`,
+		`{"` + secretMarker + `":{"a":1,"a":2}}`,
+		`{"` + secretMarker + `":99999999999999999999999999}`,
+		`{"` + secretMarker + `":[1}`,
+	} {
+		_, err := policy.DecodeStrictObject([]byte(malformed))
+		if err == nil {
+			t.Fatalf("DecodeStrictObject(%s) succeeded, want error", malformed)
+		}
+		if strings.Contains(err.Error(), secretMarker) {
+			t.Fatalf("DecodeStrictObject error %q leaked marker %q", err.Error(), secretMarker)
+		}
+	}
 }
 
 func TestCreateEditListRefsAndNormalized(t *testing.T) {
@@ -522,6 +539,70 @@ func TestCreateEditListRefsAndNormalized(t *testing.T) {
 	}
 	if _, err := policy.ApplyEdit(created, map[string]any{"reportFlowEnabled": false, "clear": []any{"reportFlowEnabled"}}); err == nil {
 		t.Fatal("replace + clear conflict must fail")
+	}
+
+	// Controller responses decoded via encoding/json/v2 represent JSON integers as float64.
+	controllerJSON := []byte(`{
+		"name": "Web Port Rule",
+		"enabled": true,
+		"loggingEnabled": false,
+		"action": {"type": "ALLOW", "allowReturnTraffic": true},
+		"ipProtocolScope": {
+			"ipVersion": "IPV4",
+			"protocolFilter": {"type": "PROTOCOL_NUMBER", "protocolNumber": 6, "matchOpposite": false}
+		},
+		"source": {"zoneId": "` + testSrc + `"},
+		"destination": {
+			"zoneId": "` + testDst + `",
+			"trafficFilter": {
+				"type": "PORT",
+				"portFilter": {
+					"type": "PORTS",
+					"matchOpposite": false,
+					"items": [{"type": "PORT_NUMBER_RANGE", "start": 80, "stop": 443}]
+				}
+			}
+		},
+		"schedule": {"mode": "EVERY_WEEK", "repeatOnDays": ["MONDAY"], "timeFilter": null}
+	}`)
+	var controllerRule map[string]any
+	if err := json.Unmarshal(controllerJSON, &controllerRule); err != nil {
+		t.Fatal(err)
+	}
+	// Caller-path strict validation rejects raw float64 directly, while Normalized bridges controller JSON.
+	if _, err := policy.CanonicalPolicy(controllerRule); err == nil {
+		t.Fatal("expected CanonicalPolicy to reject raw float64 without controller normalization")
+	}
+	normController, ok := policy.Normalized(controllerRule).(map[string]any)
+	if !ok {
+		t.Fatal("Normalized did not return map")
+	}
+	canonController, err := policy.CanonicalPolicy(normController)
+	if err != nil {
+		t.Fatalf("CanonicalPolicy on Normalized controller rule failed: %v", err)
+	}
+	eqCtrl, err := policy.EqualNormalized(controllerRule, canonController)
+	if err != nil || !eqCtrl {
+		t.Fatalf("EqualNormalized(controllerRule, canonController) = (%v, %v), want true", eqCtrl, err)
+	}
+	var controllerList map[string]any
+	if err := json.Unmarshal([]byte(`{"items":[{"type":"PORT_NUMBER","value":443}]}`), &controllerList); err != nil {
+		t.Fatal(err)
+	}
+	canonList, err := policy.CanonicalTrafficList(map[string]any{
+		"name":  "HTTPS",
+		"type":  "PORTS",
+		"items": []any{map[string]any{"type": "PORT_NUMBER", "value": 443}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqList, err := policy.EqualNormalized(
+		policy.ListItemsNormalized(controllerList["items"]),
+		policy.ListItemsNormalized(canonList["items"]),
+	)
+	if err != nil || !eqList {
+		t.Fatalf("EqualNormalized(controllerList items, canonList items) = (%v, %v), want true", eqList, err)
 	}
 }
 

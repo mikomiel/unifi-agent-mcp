@@ -117,6 +117,10 @@ func TestScanReferencesFailClosed(t *testing.T) {
 			0: {"totalCount": 2, "data": []any{matching}},
 			1: {"totalCount": 2, "data": []any{matching}},
 		}}},
+		{"duplicate policy id case variant", &fakePolicyGetter{pages: map[int]map[string]any{
+			0: {"totalCount": 2, "data": []any{matching}},
+			1: {"totalCount": 2, "data": []any{map[string]any{"id": strings.ToUpper(testPol1)}}},
+		}}},
 		{"short page", &fakePolicyGetter{pages: map[int]map[string]any{
 			0: {"totalCount": 2, "data": []any{matching}},
 			1: {"totalCount": 2, "data": []any{}},

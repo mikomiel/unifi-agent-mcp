@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -206,7 +207,8 @@ func readStrictValue(dec *jsontext.Decoder, path string) (any, error) {
 			if _, exists := out[key]; exists {
 				return nil, schemaErr(path, "duplicate object key")
 			}
-			val, err := readStrictValue(dec, joinPath(path, key))
+			// Never derive decode-error paths from arbitrary JSON key names so caller text cannot leak.
+			val, err := readStrictValue(dec, path)
 			if err != nil {
 				return nil, err
 			}
@@ -1603,10 +1605,19 @@ func ListReferences(body map[string]any) ([]ListReference, error) {
 }
 
 // Normalized returns a copy of value with canonical spellings, omitted null timeFilter,
-// and only set-like unordered arrays sorted by their CanonicalJSON bytes.
+// exact whole float64 values (excluding -0.0) normalized to int64 so controller JSON decoded
+// via encoding/json/v2 matches canonical integer fields, and only set-like unordered arrays
+// sorted by their CanonicalJSON bytes.
 // Ordering arrays (beforeSystemDefined, afterSystemDefined) preserve exact positions.
 func Normalized(value any) any {
 	switch tv := value.(type) {
+	case float64:
+		const maxExactInt = 9007199254740992 // 2^53
+		if !math.IsNaN(tv) && !math.IsInf(tv, 0) && math.Trunc(tv) == tv &&
+			tv >= -maxExactInt && tv <= maxExactInt && !(tv == 0 && math.Signbit(tv)) {
+			return int64(tv)
+		}
+		return tv
 	case []any:
 		out := make([]any, len(tv))
 		for i, member := range tv {
