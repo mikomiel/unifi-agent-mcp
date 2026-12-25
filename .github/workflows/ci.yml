@@ -77,6 +77,8 @@ jobs:
     uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@ab562b9990d0bbd66c42ed98574b9a68d4cfe1cc # v0.18.0
     with:
       check-identifiers: true
+      # Skips checksum lines of go.sum files in the scan of old file versions. They look like keys.
+      allow-go-sum-blob-grammar: true
 
   # The required check. Without `always()` a failed scan skips this job, and GitHub accepts a skipped job.
   public-content:
