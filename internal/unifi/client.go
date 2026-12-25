@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"encoding/pem"
 	"errors"
@@ -258,15 +259,94 @@ func (c *Client) Request(ctx context.Context, method, path string, query url.Val
 	if method == http.MethodDelete && len(payload) == 0 {
 		return map[string]any{}, nil
 	}
-	var decoded any
-	if err := json.Unmarshal(payload, &decoded); err != nil {
+	obj, err := decodeControllerObject(payload)
+	if err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+func decodeControllerObject(payload []byte) (map[string]any, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(payload), jsontext.AllowDuplicateNames(true))
+	val, err := readControllerValue(dec)
+	if err != nil {
 		return nil, NewError(CodeResponseInvalid, "controller response was not valid JSON")
 	}
-	obj, ok := decoded.(map[string]any)
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return nil, NewError(CodeResponseInvalid, "controller response was not valid JSON")
+	}
+	obj, ok := val.(map[string]any)
 	if !ok || obj == nil {
 		return nil, NewError(CodeResponseInvalid, "controller response was not an object")
 	}
 	return obj, nil
+}
+
+func readControllerValue(dec *jsontext.Decoder) (any, error) {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return nil, err
+	}
+	switch tok.Kind() {
+	case 'n':
+		return nil, nil
+	case 't', 'f':
+		return tok.Bool(), nil
+	case '"':
+		return tok.String(), nil
+	case '0':
+		raw := tok.String()
+		if !strings.ContainsAny(raw, ".eE") {
+			if i, err := strconv.ParseInt(raw, 10, 64); err == nil {
+				return i, nil
+			}
+		}
+		f, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
+	case '[':
+		out := make([]any, 0)
+		for dec.PeekKind() != ']' {
+			if dec.PeekKind() == 0 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			item, err := readControllerValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, item)
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return nil, err
+		}
+		return out, nil
+	case '{':
+		out := make(map[string]any)
+		for dec.PeekKind() != '}' {
+			if dec.PeekKind() == 0 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			keyTok, err := dec.ReadToken()
+			if err != nil || keyTok.Kind() != '"' {
+				return nil, errors.New("object key must be a string")
+			}
+			key := keyTok.String()
+			val, err := readControllerValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			// Accept duplicate keys (last value wins) for external controller API payloads.
+			out[key] = val
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return nil, err
+		}
+		return out, nil
+	default:
+		return nil, errors.New("unexpected JSON token")
+	}
 }
 
 func isSafeAPIPath(path string) bool {
@@ -435,9 +515,24 @@ func FetchConcurrent[T any](ctx context.Context, ids []string, concurrency int, 
 }
 
 func asNonNegativeInt(v any) (int, bool) {
-	f, ok := v.(float64)
-	if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || math.Trunc(f) != f || f > float64(math.MaxInt32) {
+	switch tv := v.(type) {
+	case int:
+		return tv, tv >= 0 && tv <= math.MaxInt32
+	case int64:
+		if tv < 0 || tv > math.MaxInt32 {
+			return 0, false
+		}
+		return int(tv), true
+	case float64:
+		if math.IsNaN(tv) || math.IsInf(tv, 0) || tv < 0 || math.Trunc(tv) != tv || tv > float64(math.MaxInt32) {
+			return 0, false
+		}
+		n := int64(tv)
+		if n < 0 || n > math.MaxInt32 {
+			return 0, false
+		}
+		return int(n), true
+	default:
 		return 0, false
 	}
-	return int(f), true
 }

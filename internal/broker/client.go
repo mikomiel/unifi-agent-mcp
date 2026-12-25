@@ -1,0 +1,537 @@
+package broker
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
+	"github.com/mikomiel/unifi-agent-mcp/internal/runtime"
+	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
+)
+
+const (
+	// Prefix is the privilege-broker UniFi request API path prefix.
+	Prefix = "/v1/unifi/requests"
+	// MaxResponseBytes caps broker JSON responses at 64 KiB.
+	MaxResponseBytes = 65536
+	// MaxProposalBytes caps canonical JSON proposals submitted to the broker at 32 KiB.
+	MaxProposalBytes = 32768
+	// ExecutorCapabilities advertises all operations supported by this Go executor.
+	ExecutorCapabilities = "policy,reorder,traffic_list"
+	// CapabilitiesHeader names the single header sent on executor queue/claim/recovery calls.
+	CapabilitiesHeader = "X-UniFi-Executor-Capabilities"
+	// MaxQueueIDs bounds each queue ID slice returned by GET /v1/unifi/work.
+	MaxQueueIDs = 20
+	// MaxListLimit bounds GET /v1/unifi/requests page sizes.
+	MaxListLimit = 100
+	// DefaultListLimit is used when ListRequests receives limit == 0.
+	DefaultListLimit = 20
+	// DefaultTimeout is the default broker HTTP timeout.
+	DefaultTimeout = 10 * time.Second
+)
+
+var allowedListStatuses = map[string]struct{}{
+	"":         {},
+	"pending":  {},
+	"approved": {},
+	"denied":   {},
+	"expired":  {},
+}
+
+// Config holds validated mTLS settings for connecting to privilege-broker.
+type Config struct {
+	BaseURL          string
+	ClientCert       tls.Certificate
+	RootCAs          *x509.CertPool
+	Timeout          time.Duration
+	MaxResponseBytes int
+}
+
+// SubmitResult carries the non-secret reference returned by POST /v1/unifi/requests.
+type SubmitResult struct {
+	RequestID   string `json:"request_id"`
+	Status      string `json:"status"`
+	ApprovalURL string `json:"approval_url"`
+}
+
+// RequestResult allowlists execution outcome fields reported by privilege-broker.
+type RequestResult struct {
+	State            *string `json:"state"`
+	Code             *string `json:"code"`
+	ObservedPolicyID *string `json:"observed_policy_id"`
+	ObservedListID   *string `json:"observed_list_id"`
+}
+
+// RequestStatus holds the allowlisted fields of GET /v1/unifi/requests/{id}.
+type RequestStatus struct {
+	RequestID      string         `json:"request_id"`
+	Status         *string        `json:"status"`
+	ExecutionState *string        `json:"execution_state"`
+	Result         *RequestResult `json:"result"`
+}
+
+// RequestSummary holds the non-secret summary fields returned by GET /v1/unifi/requests.
+type RequestSummary struct {
+	RequestID      string         `json:"request_id"`
+	Operation      *string        `json:"operation"`
+	Status         *string        `json:"status"`
+	ExecutionState *string        `json:"execution_state"`
+	CreatedAt      any            `json:"created_at"`
+	ExpiresAt      any            `json:"expires_at"`
+	PickupDeadline any            `json:"pickup_deadline,omitempty"`
+	Result         *RequestResult `json:"result,omitempty"`
+}
+
+// ConfigFromEnv reads and validates broker mTLS settings from env.
+// Errors name only the offending setting and a fixed short reason without echoing values or paths.
+func ConfigFromEnv(env runtime.Env) (Config, error) {
+	rawURL, err := runtime.ReadNonEmpty(env, "UNIFI_BROKER_URL", unifi.CodeBrokerConfig)
+	if err != nil {
+		return Config{}, err
+	}
+	baseURL, err := validateBrokerURL(rawURL)
+	if err != nil {
+		return Config{}, err
+	}
+	certPath, err := runtime.ReadNonEmpty(env, "UNIFI_BROKER_CLIENT_CERT_FILE", unifi.CodeBrokerConfig)
+	if err != nil {
+		return Config{}, err
+	}
+	keyPath, err := runtime.ReadNonEmpty(env, "UNIFI_BROKER_CLIENT_KEY_FILE", unifi.CodeBrokerConfig)
+	if err != nil {
+		return Config{}, err
+	}
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return Config{}, runtime.NewConfigError(unifi.CodeBrokerConfig, "UNIFI_BROKER_CLIENT_CERT_FILE", "file is unreadable")
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return Config{}, runtime.NewConfigError(unifi.CodeBrokerConfig, "UNIFI_BROKER_CLIENT_KEY_FILE", "file is unreadable")
+	}
+	clientCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return Config{}, runtime.NewConfigError(unifi.CodeBrokerConfig, "UNIFI_BROKER_CLIENT_CERT_FILE", "client certificate or key is invalid")
+	}
+	var rootCAs *x509.CertPool
+	caPath := strings.TrimSpace(runtime.EnvGet(env, "UNIFI_BROKER_CA_FILE"))
+	if caPath != "" {
+		caPEM, err := os.ReadFile(caPath)
+		if err != nil {
+			return Config{}, runtime.NewConfigError(unifi.CodeBrokerConfig, "UNIFI_BROKER_CA_FILE", "file is unreadable")
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return Config{}, runtime.NewConfigError(unifi.CodeBrokerConfig, "UNIFI_BROKER_CA_FILE", "file contains no valid CA certificates")
+		}
+		rootCAs = pool
+	}
+	return Config{
+		BaseURL:          baseURL,
+		ClientCert:       clientCert,
+		RootCAs:          rootCAs,
+		Timeout:          DefaultTimeout,
+		MaxResponseBytes: MaxResponseBytes,
+	}, nil
+}
+
+func validateBrokerURL(rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", runtime.NewConfigError(unifi.CodeBrokerConfig, "UNIFI_BROKER_URL", "not set")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" ||
+		parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") ||
+		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", runtime.NewConfigError(unifi.CodeBrokerConfig, "UNIFI_BROKER_URL", "must be an HTTPS origin without path, query, fragment, or credentials")
+	}
+	if portText := parsed.Port(); portText != "" {
+		port, perr := strconv.Atoi(portText)
+		if perr != nil || port < 1 || port > 65535 {
+			return "", runtime.NewConfigError(unifi.CodeBrokerConfig, "UNIFI_BROKER_URL", "must specify a valid port from 1 to 65535")
+		}
+	}
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+// Client is a pooled mTLS HTTPS client for privilege-broker's UniFi routes.
+type Client struct {
+	cfg        Config
+	transport  *http.Transport
+	httpClient *http.Client
+}
+
+// NewClient constructs a Client backed by one persistent mTLS http.Transport.
+// Proxies and redirects are always disabled.
+func NewClient(cfg Config) (*Client, error) {
+	baseURL, err := validateBrokerURL(cfg.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.BaseURL = baseURL
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = DefaultTimeout
+	}
+	if cfg.MaxResponseBytes <= 0 {
+		cfg.MaxResponseBytes = MaxResponseBytes
+	}
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    cfg.RootCAs,
+	}
+	if len(cfg.ClientCert.Certificate) > 0 {
+		tlsCfg.Certificates = []tls.Certificate{cfg.ClientCert}
+	}
+	transport := &http.Transport{
+		Proxy:               nil,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: cfg.Timeout,
+		TLSClientConfig:     tlsCfg,
+	}
+	httpClient := &http.Client{
+		Transport: transport,
+		Timeout:   cfg.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return &Client{
+		cfg:        cfg,
+		transport:  transport,
+		httpClient: httpClient,
+	}, nil
+}
+
+// CloseIdleConnections releases idle keep-alive connections held by the shared transport.
+func (c *Client) CloseIdleConnections() {
+	c.transport.CloseIdleConnections()
+}
+
+func (c *Client) call(ctx context.Context, method, path string, query url.Values, body any, executor bool) (map[string]any, error) {
+	fullURL := c.cfg.BaseURL + path
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+	var bodyReader io.Reader
+	if body != nil {
+		encoded, err := policy.CanonicalJSON(body)
+		if err != nil {
+			return nil, unifi.NewError(unifi.CodeInputInvalid, "broker request body could not be encoded as JSON")
+		}
+		bodyReader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+	if err != nil {
+		return nil, unifi.NewError(unifi.CodeBrokerConfig, "broker request URL is invalid")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	if executor {
+		req.Header.Set(CapabilitiesHeader, ExecutorCapabilities)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, unifi.NewError(unifi.CodeBrokerUnavailable, "broker request failed")
+	}
+	// Read-only response body; close errors do not affect the parsed result.
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, &unifi.APIError{
+			Code:       unifi.CodeBrokerUnavailable,
+			Detail:     "broker redirect refused",
+			HTTPStatus: resp.StatusCode,
+		}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		// Never read or echo rate-limit response bodies.
+		return nil, &unifi.APIError{
+			Code:       unifi.CodeBrokerRateLimited,
+			Detail:     "broker rate limit reached",
+			HTTPStatus: http.StatusTooManyRequests,
+		}
+	}
+	switch resp.StatusCode {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
+		http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge,
+		http.StatusUnprocessableEntity:
+		return nil, &unifi.APIError{
+			Code:       unifi.CodeBrokerRefused,
+			Detail:     fmt.Sprintf("broker returned HTTP %d", resp.StatusCode),
+			HTTPStatus: resp.StatusCode,
+		}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &unifi.APIError{
+			Code:       unifi.CodeBrokerUnavailable,
+			Detail:     fmt.Sprintf("broker returned HTTP %d", resp.StatusCode),
+			HTTPStatus: resp.StatusCode,
+		}
+	}
+
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, int64(c.cfg.MaxResponseBytes)+1))
+	if err != nil {
+		return nil, unifi.NewError(unifi.CodeBrokerUnavailable, "broker response read failed")
+	}
+	if len(payload) > c.cfg.MaxResponseBytes {
+		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker response exceeded its size limit")
+	}
+	// Preserve exact JSON integers as int64 so signed grants and proposals verify byte-for-byte.
+	decoded, err := policy.DecodeStrictObject(payload)
+	if err != nil {
+		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker did not return valid JSON object")
+	}
+	return decoded, nil
+}
+
+// Submit queues a proposal with privilege-broker after enforcing the 32 KiB canonical JSON cap.
+func (c *Client) Submit(ctx context.Context, proposal map[string]any) (SubmitResult, error) {
+	if proposal == nil {
+		return SubmitResult{}, unifi.NewError(unifi.CodeInputInvalid, "proposal must be an object")
+	}
+	canonical, err := policy.CanonicalJSON(proposal)
+	if err != nil {
+		return SubmitResult{}, unifi.NewError(unifi.CodeInputInvalid, "proposal cannot be encoded as canonical JSON")
+	}
+	if len(canonical) > MaxProposalBytes {
+		return SubmitResult{}, unifi.NewError(unifi.CodeInputInvalid, "the proposal exceeds the broker's 32 KiB limit")
+	}
+	resp, err := c.call(ctx, http.MethodPost, Prefix, nil, proposal, false)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	rawID, okID := resp["request_id"].(string)
+	rawApproval, okApp := resp["approval_url"].(string)
+	if !okID || !okApp {
+		return SubmitResult{}, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request reference")
+	}
+	reqID, err := policy.ParseUUID(rawID)
+	if err != nil {
+		return SubmitResult{}, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request reference")
+	}
+	approval, err := url.Parse(rawApproval)
+	if err != nil || resp["status"] != "pending" ||
+		approval.Scheme != "https" || approval.Hostname() == "" || approval.User != nil ||
+		approval.Path != Prefix+"/"+reqID+"/approval" ||
+		approval.RawQuery != "" || approval.ForceQuery || approval.Fragment != "" {
+		return SubmitResult{}, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid approval reference")
+	}
+	return SubmitResult{
+		RequestID:   reqID,
+		Status:      "pending",
+		ApprovalURL: approval.String(),
+	}, nil
+}
+
+// Status reads the status and optional allowlisted result of one broker request.
+func (c *Client) Status(ctx context.Context, requestID string) (RequestStatus, error) {
+	normID, err := policy.ParseUUID(requestID)
+	if err != nil {
+		return RequestStatus{}, unifi.NewError(unifi.CodeInputInvalid, "request_id must be a UUID")
+	}
+	resp, err := c.call(ctx, http.MethodGet, Prefix+"/"+normID, nil, nil, false)
+	if err != nil {
+		return RequestStatus{}, err
+	}
+	if gotID, ok := resp["request_id"].(string); !ok || gotID != normID {
+		return RequestStatus{}, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned a different request")
+	}
+	res, err := parseRequestResult(resp["result"])
+	if err != nil {
+		return RequestStatus{}, err
+	}
+	return RequestStatus{
+		RequestID:      normID,
+		Status:         optionalString(resp["status"]),
+		ExecutionState: optionalString(resp["execution_state"]),
+		Result:         res,
+	}, nil
+}
+
+// ListRequests retrieves bounded non-secret summaries from GET /v1/unifi/requests.
+// Older brokers returning HTTP 404 or 405 fail closed with UNIFI_BROKER_UNSUPPORTED.
+func (c *Client) ListRequests(ctx context.Context, status string, limit int) ([]RequestSummary, error) {
+	if _, ok := allowedListStatuses[status]; !ok {
+		return nil, unifi.NewError(unifi.CodeInputInvalid, "unsupported request status filter")
+	}
+	if limit == 0 {
+		limit = DefaultListLimit
+	}
+	if limit < 0 || limit > MaxListLimit {
+		return nil, unifi.NewError(unifi.CodeInputInvalid, "limit must be between 1 and 100")
+	}
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if status != "" {
+		query.Set("status", status)
+	}
+	resp, err := c.call(ctx, http.MethodGet, Prefix, query, nil, false)
+	if err != nil {
+		if apiErr, ok := errors.AsType[*unifi.APIError](err); ok &&
+			(apiErr.HTTPStatus == http.StatusNotFound || apiErr.HTTPStatus == http.StatusMethodNotAllowed) {
+			return nil, &unifi.APIError{
+				Code:       unifi.CodeBrokerUnsupported,
+				Detail:     "broker does not support listing requests",
+				HTTPStatus: apiErr.HTTPStatus,
+			}
+		}
+		return nil, err
+	}
+	rawList, ok := resp["requests"].([]any)
+	if !ok || rawList == nil || len(rawList) > MaxListLimit {
+		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request list")
+	}
+	out := make([]RequestSummary, 0, len(rawList))
+	for _, member := range rawList {
+		obj, ok := member.(map[string]any)
+		if !ok || obj == nil {
+			return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request summary")
+		}
+		rawID, ok := obj["request_id"].(string)
+		if !ok {
+			return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request summary")
+		}
+		reqID, err := policy.ParseUUID(rawID)
+		if err != nil {
+			return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request summary")
+		}
+		res, err := parseRequestResult(obj["result"])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, RequestSummary{
+			RequestID:      reqID,
+			Operation:      optionalString(obj["operation"]),
+			Status:         optionalString(obj["status"]),
+			ExecutionState: optionalString(obj["execution_state"]),
+			CreatedAt:      allowScalarTime(obj["created_at"]),
+			ExpiresAt:      allowScalarTime(obj["expires_at"]),
+			PickupDeadline: allowScalarTime(obj["pickup_deadline"]),
+			Result:         res,
+		})
+	}
+	return out, nil
+}
+
+// Work reads the bounded approved and recovery queues using the executor capabilities header.
+func (c *Client) Work(ctx context.Context) (ready, recover []string, err error) {
+	resp, err := c.call(ctx, http.MethodGet, "/v1/unifi/work", nil, nil, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	ready, err = parseQueueIDs(resp["request_ids"])
+	if err != nil {
+		return nil, nil, err
+	}
+	recover, err = parseQueueIDs(resp["recover_ids"])
+	if err != nil {
+		return nil, nil, err
+	}
+	return ready, recover, nil
+}
+
+// Recovery fetches and strictly validates the proposal for a previously claimed request.
+func (c *Client) Recovery(ctx context.Context, requestID string) (*policy.Proposal, error) {
+	normID, err := policy.ParseUUID(requestID)
+	if err != nil {
+		return nil, unifi.NewError(unifi.CodeInputInvalid, "request_id must be a UUID")
+	}
+	resp, err := c.call(ctx, http.MethodGet, Prefix+"/"+normID+"/recovery", nil, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	rawProposal, ok := resp["proposal"].(map[string]any)
+	if !ok || rawProposal == nil {
+		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid recovery proposal")
+	}
+	parsed, err := policy.ParseProposal(rawProposal)
+	if err != nil {
+		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid recovery proposal")
+	}
+	return parsed, nil
+}
+
+// Claim atomically claims one approved request using the executor capabilities header.
+func (c *Client) Claim(ctx context.Context, requestID string) (map[string]any, error) {
+	normID, err := policy.ParseUUID(requestID)
+	if err != nil {
+		return nil, unifi.NewError(unifi.CodeInputInvalid, "request_id must be a UUID")
+	}
+	return c.call(ctx, http.MethodPost, Prefix+"/"+normID+"/claim", nil, nil, true)
+}
+
+// Report posts the execution or reconciliation outcome for requestID.
+func (c *Client) Report(ctx context.Context, requestID string, outcome map[string]any) error {
+	normID, err := policy.ParseUUID(requestID)
+	if err != nil {
+		return unifi.NewError(unifi.CodeInputInvalid, "request_id must be a UUID")
+	}
+	_, err = c.call(ctx, http.MethodPost, Prefix+"/"+normID+"/result", nil, outcome, false)
+	return err
+}
+
+func parseQueueIDs(raw any) ([]string, error) {
+	items, ok := raw.([]any)
+	if !ok || items == nil || len(items) > MaxQueueIDs {
+		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid queue")
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request ID")
+		}
+		norm, err := policy.ParseUUID(s)
+		if err != nil {
+			return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request ID")
+		}
+		out = append(out, norm)
+	}
+	return out, nil
+}
+
+func parseRequestResult(raw any) (*RequestResult, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok || obj == nil {
+		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid outcome")
+	}
+	return &RequestResult{
+		State:            optionalString(obj["state"]),
+		Code:             optionalString(obj["code"]),
+		ObservedPolicyID: optionalString(obj["observed_policy_id"]),
+		ObservedListID:   optionalString(obj["observed_list_id"]),
+	}, nil
+}
+
+func optionalString(raw any) *string {
+	s, ok := raw.(string)
+	if !ok {
+		return nil
+	}
+	return &s
+}
+
+func allowScalarTime(raw any) any {
+	switch tv := raw.(type) {
+	case string, int64, float64:
+		return tv
+	default:
+		return nil
+	}
+}
