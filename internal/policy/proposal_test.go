@@ -166,6 +166,12 @@ func TestParseProposalRejectionsAndNonLeak(t *testing.T) {
 			"after":  map[string]any{"name": "x", "type": "IPV4_ADDRESSES", "items": []any{}},
 			"reason": "bad",
 		}},
+		{"list update non-string uncomparable type", map[string]any{
+			"operation": "traffic_list_update", "site_id": testSite, "list_id": testHexList,
+			"before": map[string]any{"id": testHexList, "name": "x", "type": []any{"PORTS"}, "items": []any{}},
+			"after":  map[string]any{"name": "x", "type": []any{"PORTS"}, "items": []any{}},
+			"reason": "bad",
+		}},
 		{"list delete with after", map[string]any{
 			"operation": "traffic_list_delete", "site_id": testSite, "list_id": testHexList,
 			"before": map[string]any{"id": testHexList, "name": "x", "type": "PORTS", "items": []any{}},

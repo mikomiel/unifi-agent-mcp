@@ -527,7 +527,11 @@ func asNonNegativeInt(v any) (int, bool) {
 		if math.IsNaN(tv) || math.IsInf(tv, 0) || tv < 0 || math.Trunc(tv) != tv || tv > float64(math.MaxInt32) {
 			return 0, false
 		}
-		return int(tv), true
+		n := int64(tv)
+		if n < 0 || n > math.MaxInt32 {
+			return 0, false
+		}
+		return int(n), true
 	default:
 		return 0, false
 	}

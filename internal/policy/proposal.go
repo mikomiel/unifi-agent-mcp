@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -394,7 +393,12 @@ func parseTrafficListProposal(op string, raw map[string]any) (*Proposal, error) 
 				return nil, schemaErr("after", "a deleted list has no replacement")
 			}
 		} else {
-			if after == nil || !hasExactKeys(after, listWriteKeys) || after["type"] != before["type"] {
+			if after == nil || !hasExactKeys(after, listWriteKeys) {
+				return nil, schemaErr("after", "a replacement needs a name, items, and the same type")
+			}
+			afterType, okA := after["type"].(string)
+			beforeType, okB := before["type"].(string)
+			if !okA || !okB || afterType != beforeType {
 				return nil, schemaErr("after", "a replacement needs a name, items, and the same type")
 			}
 		}
@@ -419,11 +423,4 @@ func hasExactKeys(obj map[string]any, expected map[string]struct{}) bool {
 		}
 	}
 	return true
-}
-
-// OrderSliceContains reports whether target appears in ids (case-insensitive).
-func OrderSliceContains(ids []string, target string) bool {
-	return slices.ContainsFunc(ids, func(id string) bool {
-		return strings.EqualFold(id, target)
-	})
 }

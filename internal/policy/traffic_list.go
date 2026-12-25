@@ -195,11 +195,15 @@ func parseTotalCount(raw any) (int, bool) {
 		}
 		return int(tv), true
 	case float64:
-		// Controller responses decoded via encoding/json/v2 represent JSON integers as float64.
+		// unifi.Client decodes JSON integers as int64; retain float64 support for callers passing floats.
 		if math.IsNaN(tv) || math.IsInf(tv, 0) || tv < 0 || math.Trunc(tv) != tv || tv > float64(math.MaxInt32) {
 			return 0, false
 		}
-		return int(tv), true
+		n := int64(tv)
+		if n < 0 || n > math.MaxInt32 {
+			return 0, false
+		}
+		return int(n), true
 	default:
 		return 0, false
 	}
