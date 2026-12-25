@@ -88,9 +88,9 @@ func readSSHString(b []byte) (val, rest []byte, ok bool) {
 }
 
 // VerifyClaim validates a broker claim response's grant schema, Ed25519 signature over canonical
-// grant JSON, proposal SHA-256 digest binding, request/executor identity, and TTL window (<= 90s).
-// On success it returns the proposal map and grant expires_at Unix timestamp.
-func VerifyClaim(raw map[string]any, requestID, identity string, pub ed25519.PublicKey, now func() time.Time) (map[string]any, int64, error) {
+// grant JSON, proposal SHA-256 digest binding, request/executor identity, TTL window (<= 90s),
+// and strict proposal structure. On success it returns the validated Proposal and expires_at.
+func VerifyClaim(raw map[string]any, requestID, identity string, pub ed25519.PublicKey, now func() time.Time) (*policy.Proposal, int64, error) {
 	normReqID, err := policy.ParseUUID(requestID)
 	if err != nil || identity == "" || len(pub) != ed25519.PublicKeySize || raw == nil {
 		return nil, 0, grantRefused()
@@ -163,7 +163,11 @@ func VerifyClaim(raw map[string]any, requestID, identity string, pub ed25519.Pub
 	if nowUnix < issuedAt || nowUnix >= expiresAt {
 		return nil, 0, grantRefused()
 	}
-	return proposal, expiresAt, nil
+	parsed, err := policy.ParseProposal(proposal)
+	if err != nil {
+		return nil, 0, grantRefused()
+	}
+	return parsed, expiresAt, nil
 }
 
 func strictInt64(v any) (int64, bool) {
