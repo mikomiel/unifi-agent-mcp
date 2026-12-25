@@ -64,16 +64,11 @@ jobs:
           python3 tests/contract/runner.py \
             --server-cmd "$RUNNER_TEMP/unifi-agent-mcp" \
             --executor-cmd "$RUNNER_TEMP/unifi-firewall-executor"
-      - name: Check and build the package
-        if: hashFiles('pyproject.toml') != ''
+      - name: Check the contract kit, examples, and scripts
         run: |
-          python -m pip install --disable-pip-version-check uv==0.13.8
-          uv sync --frozen
-          uv lock --check
-          uv run ruff check .
-          uv run pytest -q
-          uv build --no-sources
-          uv tool run --isolated --no-config --from dist/*.whl -- unifi-agent-mcp --version
+          python -m pip install --disable-pip-version-check pytest==9.2.0 ruff==0.17.4
+          ruff check .
+          python -m pytest -q --strict-config --strict-markers tests
 
   # The scan of the tree, the whole history and the commit messages.
   shared-scan:

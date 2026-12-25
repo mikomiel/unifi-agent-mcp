@@ -5,18 +5,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from unifi_agent_mcp.firewall import PolicyScope
-
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "docs" / "examples"
 
 
 def test_example_scope_and_broker_policy_align() -> None:
-    scope_raw = (EXAMPLES_DIR / "scope.json").read_text(encoding="utf-8")
-    scope = PolicyScope.model_validate_json(scope_raw)
-    assert scope.targets
-    assert scope.protected_policy_ids
-    assert scope.allow_reorder is True
-    assert scope.traffic_list_sites
+    scope_data = json.loads((EXAMPLES_DIR / "scope.json").read_text(encoding="utf-8"))
+    assert scope_data["targets"]
+    assert scope_data["protected_policy_ids"]
+    assert scope_data["allow_reorder"] is True
+    assert scope_data["traffic_list_sites"]
 
     broker_policy = json.loads(
         (EXAMPLES_DIR / "privilege-broker-unifi-policy.json").read_text(
@@ -34,7 +31,6 @@ def test_example_scope_and_broker_policy_align() -> None:
     assert broker_policy["executor"] not in broker_policy["requesters"]
     assert broker_policy["executor_sources"]
 
-    scope_data = json.loads(scope_raw)
     for shared_key in ("targets", "allow_reorder", "traffic_list_sites"):
         assert broker_policy[shared_key] == scope_data[shared_key]
 

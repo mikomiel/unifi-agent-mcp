@@ -1,0 +1,2 @@
+# Python is left only in the contract kit, wheel build script, and tests.
+target-version = "py312"
