@@ -1,0 +1,40 @@
+name: release wheels
+
+# Shows before a release that the wheels still build. This is not a required check:
+# with a path filter, a required check would never start for other changes.
+on:
+  pull_request:
+    paths:
+      - scripts/build_wheels.py
+      - go.mod
+      - .github/workflows/release.yml
+      - .github/workflows/release-wheels.yml
+      - .github/workflows/release-please.yml
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the linux/amd64 wheel and run both programs from it
+        run: |
+          # The tag exists only on this runner. Go reads the program version from it.
+          git tag v0.0.1
+          python3 scripts/build_wheels.py --only linux/amd64 0.0.1 "$RUNNER_TEMP/dist"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --no-index "$RUNNER_TEMP"/dist/*.whl
+          server="$("$RUNNER_TEMP/venv/bin/unifi-agent-mcp" --version)"
+          test "$server" = "unifi-agent-mcp 0.0.1"
+          executor="$("$RUNNER_TEMP/venv/bin/unifi-firewall-executor" --version)"
+          test "$executor" = "unifi-firewall-executor 0.0.1"
