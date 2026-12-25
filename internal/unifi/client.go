@@ -57,7 +57,7 @@ func NewConfig(baseURL, apiKey, certPEM string, timeoutSeconds int, apiKeySettin
 	}
 	parsed, err := url.Parse(trimmedURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" ||
-		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return Config{}, NewSettingError(CodeAPINotConfigured, "UNIFI_NETWORK_URL", "must be an HTTPS origin without query, fragment, or credentials")
 	}
 	if portText := parsed.Port(); portText != "" {
@@ -178,7 +178,7 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (map[st
 
 // Request sends one authenticated HTTPS request to a /v1/ endpoint with strict bounds.
 func (c *Client) Request(ctx context.Context, method, path string, query url.Values, body any) (map[string]any, error) {
-	if !strings.HasPrefix(path, "/v1/") || strings.Contains(path, "..") {
+	if !isSafeAPIPath(path) {
 		return nil, NewError(CodeAPIUnsupported, "refused non-contract endpoint")
 	}
 	fullURL := c.cfg.BaseURL + path
@@ -269,6 +269,24 @@ func (c *Client) Request(ctx context.Context, method, path string, query url.Val
 	return obj, nil
 }
 
+func isSafeAPIPath(path string) bool {
+	if !strings.HasPrefix(path, "/v1/") {
+		return false
+	}
+	if strings.Contains(path, "..") || strings.ContainsAny(path, `\?#`) {
+		return false
+	}
+	lower := strings.ToLower(path)
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		return false
+	}
+	unescaped, err := url.PathUnescape(path)
+	if err != nil || strings.Contains(unescaped, "..") || strings.ContainsRune(unescaped, '\\') {
+		return false
+	}
+	return true
+}
+
 func isTLSError(err error) bool {
 	if errors.Is(err, errPinnedCert) {
 		return true
@@ -334,10 +352,11 @@ func (c *Client) GetAll(ctx context.Context, path string, extraQuery url.Values)
 		}
 		offset += len(rawPage)
 	}
-	truncated := total > MaxItemsPerFamily || len(items) > MaxItemsPerFamily
-	if len(items) > MaxItemsPerFamily {
+	exceeded := len(items) > MaxItemsPerFamily
+	if exceeded {
 		items = items[:MaxItemsPerFamily]
 	}
+	truncated := exceeded || total > len(items)
 	return PageResult{Items: items, Total: total, Truncated: truncated}, nil
 }
 
@@ -408,6 +427,9 @@ func FetchConcurrent[T any](ctx context.Context, ids []string, concurrency int, 
 	wg.Wait()
 	if firstErr != nil {
 		return nil, nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	return results, present, nil
 }
