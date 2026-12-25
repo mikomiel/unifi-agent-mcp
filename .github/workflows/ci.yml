@@ -17,6 +17,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -35,6 +39,28 @@ jobs:
           ):
               assert Path(filename).is_file(), filename
           PY
+      - name: Check, test and build the Go binaries
+        if: hashFiles('go.mod') != ''
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          go mod tidy -diff
+          go mod verify
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "gofmt: $unformatted"; exit 1; fi
+          go vet ./...
+          go test -race -shuffle=on -timeout 120s ./...
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 \
+              go build -trimpath -o /dev/null ./cmd/unifi-agent-mcp
+            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 \
+              go build -trimpath -o /dev/null ./cmd/unifi-firewall-executor
+          done
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/unifi-agent-mcp" ./cmd/unifi-agent-mcp
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/unifi-firewall-executor" ./cmd/unifi-firewall-executor
+          "$RUNNER_TEMP/unifi-agent-mcp" --version
+          "$RUNNER_TEMP/unifi-firewall-executor" --version
       - name: Check and build the package
         if: hashFiles('pyproject.toml') != ''
         run: |
