@@ -205,6 +205,9 @@ func RunReady(ctx context.Context, brk Broker, ctrl *Controller, identity string
 	for _, reqID := range ready {
 		claim, err := brk.Claim(ctx, reqID)
 		if err != nil {
+			if _, isAPI := errors.AsType[*unifi.APIError](err); !isAPI {
+				return 1, err
+			}
 			hadFailure = true
 			emitAPIError(stderr, err, reqID)
 			continue
@@ -221,6 +224,9 @@ func RunReady(ctx context.Context, brk Broker, ctrl *Controller, identity string
 			hadFailure = true
 		}
 		if err := brk.Report(ctx, reqID, out.ToMap(proposal)); err != nil {
+			if _, isAPI := errors.AsType[*unifi.APIError](err); !isAPI {
+				return 1, err
+			}
 			hadFailure = true
 			emitAPIError(stderr, err, reqID)
 		}
@@ -228,6 +234,9 @@ func RunReady(ctx context.Context, brk Broker, ctrl *Controller, identity string
 	for _, reqID := range recoverIDs {
 		proposal, err := brk.Recovery(ctx, reqID)
 		if err != nil {
+			if _, isAPI := errors.AsType[*unifi.APIError](err); !isAPI {
+				return 1, err
+			}
 			hadFailure = true
 			emitAPIError(stderr, err, reqID)
 			continue
@@ -238,6 +247,9 @@ func RunReady(ctx context.Context, brk Broker, ctrl *Controller, identity string
 			hadFailure = true
 		}
 		if err := brk.Report(ctx, reqID, out.ToMap(proposal)); err != nil {
+			if _, isAPI := errors.AsType[*unifi.APIError](err); !isAPI {
+				return 1, err
+			}
 			hadFailure = true
 			emitAPIError(stderr, err, reqID)
 		}

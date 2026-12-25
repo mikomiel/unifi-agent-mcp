@@ -1000,28 +1000,38 @@ func TestServeObservabilityAndFatal(t *testing.T) {
 
 	t.Run("unexpected non-APIError omits WATCHDOG and STOPPING", func(t *testing.T) {
 		fatalErr := errors.New("unexpected panic-like defect")
-		var stderr bytes.Buffer
-		var notifies []string
-		err := firewall.Serve(context.Background(), firewall.ServeConfig{
-			Broker:     &fakeBroker{workErr: fatalErr},
-			Controller: ctrl,
-			Identity:   "exec-test",
-			PublicKey:  pub,
-			Interval:   time.Second,
-			Stderr:     &stderr,
-			Notify: func(state string) bool {
-				notifies = append(notifies, state)
-				return true
-			},
-			Wait: func(context.Context, time.Duration) bool { return false },
-		})
-		if !errors.Is(err, fatalErr) {
-			t.Fatalf("Serve err = %v, want %v", err, fatalErr)
-		}
-		for _, n := range notifies {
-			if n == "WATCHDOG=1" || n == "STOPPING=1" {
-				t.Fatalf("fatal error emitted %s in %v", n, notifies)
-			}
+		for _, tc := range []struct {
+			name string
+			brk  *fakeBroker
+		}{
+			{"work", &fakeBroker{workErr: fatalErr}},
+			{"claim", &fakeBroker{ready: []string{testReq1}, claimErr: fatalErr}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var stderr bytes.Buffer
+				var notifies []string
+				err := firewall.Serve(context.Background(), firewall.ServeConfig{
+					Broker:     tc.brk,
+					Controller: ctrl,
+					Identity:   "exec-test",
+					PublicKey:  pub,
+					Interval:   time.Second,
+					Stderr:     &stderr,
+					Notify: func(state string) bool {
+						notifies = append(notifies, state)
+						return true
+					},
+					Wait: func(context.Context, time.Duration) bool { return false },
+				})
+				if !errors.Is(err, fatalErr) {
+					t.Fatalf("Serve err = %v, want %v", err, fatalErr)
+				}
+				for _, n := range notifies {
+					if n == "WATCHDOG=1" || n == "STOPPING=1" {
+						t.Fatalf("fatal error emitted %s in %v", n, notifies)
+					}
+				}
+			})
 		}
 	})
 }

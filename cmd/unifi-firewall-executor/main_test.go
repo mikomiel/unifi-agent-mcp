@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -548,8 +549,11 @@ func TestRunOneShotAndDaemonEndToEnd(t *testing.T) {
 		mu.Unlock()
 		var stdout, stderr bytes.Buffer
 		code := run(context.Background(), nil, mapEnv(env), &stdout, &stderr, nil)
-		if code != 0 || len(reported) != 1 || reported[0]["state"] != "succeeded" {
-			t.Fatalf("code=%d reported=%+v stderr=%q", code, reported, stderr.String())
+		mu.Lock()
+		gotReported := slices.Clone(reported)
+		mu.Unlock()
+		if code != 0 || len(gotReported) != 1 || gotReported[0]["state"] != "succeeded" {
+			t.Fatalf("code=%d reported=%+v stderr=%q", code, gotReported, stderr.String())
 		}
 	})
 
@@ -563,8 +567,11 @@ func TestRunOneShotAndDaemonEndToEnd(t *testing.T) {
 		mu.Unlock()
 		var stdout, stderr bytes.Buffer
 		code := run(context.Background(), nil, mapEnv(env), &stdout, &stderr, nil)
-		if code != 1 || len(reported) != 1 || reported[0]["state"] != "uncertain" {
-			t.Fatalf("code=%d reported=%+v stderr=%q", code, reported, stderr.String())
+		mu.Lock()
+		gotReported := slices.Clone(reported)
+		mu.Unlock()
+		if code != 1 || len(gotReported) != 1 || gotReported[0]["state"] != "uncertain" {
+			t.Fatalf("code=%d reported=%+v stderr=%q", code, gotReported, stderr.String())
 		}
 	})
 
