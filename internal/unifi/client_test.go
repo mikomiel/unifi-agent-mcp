@@ -243,6 +243,8 @@ func TestRequestErrorsAndBounds(t *testing.T) {
 			_, _ = w.Write([]byte(`[1,2,3]`))
 		case "/v1/delete-empty":
 			w.WriteHeader(http.StatusNoContent)
+		case "/v1/typed-numbers":
+			_, _ = w.Write([]byte(`{"index":2147483647,"port":443,"ratio":1.5,"dup":1,"dup":2}`))
 		}
 	}))
 	cfg, err := unifi.NewConfig(srv.URL, "test-key", pemData, 5, "")
@@ -265,7 +267,9 @@ func TestRequestErrorsAndBounds(t *testing.T) {
 		{http.MethodGet, "/v1/%2e%2e/secret", unifi.CodeAPIUnsupported},
 		{http.MethodGet, "/v1/%2E%2E/secret", unifi.CodeAPIUnsupported},
 		{http.MethodGet, "/v1/sites/%2f..", unifi.CodeAPIUnsupported},
+		{http.MethodGet, "/v1/sites/%2fsecret", unifi.CodeAPIUnsupported},
 		{http.MethodGet, "/v1/sites/%5c..", unifi.CodeAPIUnsupported},
+		{http.MethodGet, "/v1/sites/%5csecret", unifi.CodeAPIUnsupported},
 		{http.MethodGet, "/v1/sites/%zz", unifi.CodeAPIUnsupported},
 		{http.MethodGet, "/v1/sites?x=1", unifi.CodeAPIUnsupported},
 		{http.MethodGet, "/v1/sites#frag", unifi.CodeAPIUnsupported},
@@ -294,6 +298,15 @@ func TestRequestErrorsAndBounds(t *testing.T) {
 				t.Fatalf("got (%v, %v), want empty map", got, err)
 			}
 		})
+	}
+
+	nums, err := client.Get(t.Context(), "/v1/typed-numbers", nil)
+	if err != nil {
+		t.Fatalf("typed-numbers GET failed: %v", err)
+	}
+	if nums["index"] != int64(2147483647) || nums["port"] != int64(443) || nums["ratio"] != float64(1.5) || nums["dup"] != int64(2) {
+		t.Fatalf("unexpected decoded types/values: index=%T(%v) port=%T(%v) ratio=%T(%v) dup=%T(%v)",
+			nums["index"], nums["index"], nums["port"], nums["port"], nums["ratio"], nums["ratio"], nums["dup"], nums["dup"])
 	}
 }
 

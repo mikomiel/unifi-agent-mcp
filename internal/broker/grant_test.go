@@ -114,19 +114,23 @@ func TestVerifyClaimMatrix(t *testing.T) {
 	nowFn := func() time.Time { return fixedNow }
 	proposal := map[string]any{
 		"operation": "traffic_list_create",
+		"site_id":   "11111111-1111-4111-8111-111111111111",
+		"list_id":   nil,
+		"before":    nil,
 		"after": map[string]any{
 			"name":  "HTTPS",
 			"type":  "PORTS",
 			"items": []any{map[string]any{"type": "PORT_NUMBER", "value": 443}},
 		},
+		"reason": "Create synthetic HTTPS list",
 	}
 
 	// Both unpadded and padded base64url signatures succeed.
 	for _, padded := range []bool{false, true} {
 		claim := signClaim(t, priv, testReqID, "exec-1", proposal, fixedNow.Unix()-5, fixedNow.Unix()+60, padded)
 		gotProp, exp, err := broker.VerifyClaim(claim, strings.ToUpper(testReqID), "exec-1", pub, nowFn)
-		if err != nil || exp != fixedNow.Unix()+60 || gotProp["operation"] != "traffic_list_create" {
-			t.Fatalf("padded=%v: VerifyClaim = (%v, %d, %v)", padded, gotProp, exp, err)
+		if err != nil || exp != fixedNow.Unix()+60 || gotProp.Operation != policy.OpTrafficListCreate {
+			t.Fatalf("padded=%v: VerifyClaim = (%+v, %d, %v)", padded, gotProp, exp, err)
 		}
 	}
 
@@ -162,6 +166,16 @@ func TestVerifyClaimMatrix(t *testing.T) {
 		{"ttl zero", signClaim(t, priv, testReqID, "exec-1", proposal, fixedNow.Unix(), fixedNow.Unix(), false)},
 		{"unknown grant field", unknownField},
 		{"float timestamp", floatTS},
+		{"signed unknown operation", signClaim(t, priv, testReqID, "exec-1", map[string]any{"operation": "unadopt_device"}, fixedNow.Unix()-5, fixedNow.Unix()+60, false)},
+		{"signed extra proposal field", signClaim(t, priv, testReqID, "exec-1", map[string]any{
+			"operation": "traffic_list_create",
+			"site_id":   "11111111-1111-4111-8111-111111111111",
+			"list_id":   nil,
+			"before":    nil,
+			"after":     map[string]any{"name": "HTTPS", "type": "PORTS", "items": []any{}},
+			"reason":    "Create list",
+			"extra":     true,
+		}, fixedNow.Unix()-5, fixedNow.Unix()+60, false)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

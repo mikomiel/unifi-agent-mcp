@@ -199,6 +199,13 @@ func TestBrokerClientMTLSWireVerifyAndErrors(t *testing.T) {
 	const secret429 = "MARKER_RATE_LIMIT_BODY"
 	proposal := map[string]any{
 		"operation": "create",
+		"target": map[string]any{
+			"site_id":          "11111111-1111-4111-8111-111111111111",
+			"source_zone":      "22222222-2222-4222-8222-222222222222",
+			"destination_zone": "33333333-3333-4333-8333-333333333333",
+		},
+		"policy_id": nil,
+		"before":    nil,
 		"after": map[string]any{
 			"name": "Rule",
 			"items": []any{
@@ -206,9 +213,15 @@ func TestBrokerClientMTLSWireVerifyAndErrors(t *testing.T) {
 			},
 			"applicationIds": []any{101},
 		},
+		"order": map[string]any{
+			"beforeSystemDefined": []any{},
+			"afterSystemDefined":  []any{},
+		},
+		"reason": "Create synthetic rule",
 	}
 
 	var listStatus int
+	var badRecovery bool
 	srv := newMTLSServer(t, f, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caps := r.Header.Values(broker.CapabilitiesHeader)
 		switch {
@@ -252,6 +265,10 @@ func TestBrokerClientMTLSWireVerifyAndErrors(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == broker.Prefix+"/"+testReqID+"/recovery":
 			if len(caps) != 1 || caps[0] != broker.ExecutorCapabilities {
 				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if badRecovery {
+				_, _ = w.Write([]byte(`{"proposal":{"operation":"unadopt_device"}}`))
 				return
 			}
 			b, _ := json.Marshal(map[string]any{"proposal": proposal})
@@ -328,12 +345,16 @@ func TestBrokerClientMTLSWireVerifyAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyClaim over wire failed (integer preservation check): %v", err)
 	}
-	if got := verifiedProp["after"].(map[string]any)["applicationIds"].([]any)[0]; got != int64(101) {
+	if got := verifiedProp.After["applicationIds"].([]any)[0]; got != int64(101) {
 		t.Fatalf("applicationIds[0] = %T(%v), want int64(101)", got, got)
 	}
 
 	if _, err := client.Recovery(t.Context(), testReqID); err != nil {
 		t.Fatalf("Recovery failed: %v", err)
+	}
+	badRecovery = true
+	if _, err := client.Recovery(t.Context(), testReqID); unifi.CodeOf(err) != unifi.CodeBrokerInvalid {
+		t.Fatalf("invalid recovery proposal err = %v, want %s", err, unifi.CodeBrokerInvalid)
 	}
 	if err := client.Report(t.Context(), testReqID, map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED"}); err != nil {
 		t.Fatalf("Report failed: %v", err)

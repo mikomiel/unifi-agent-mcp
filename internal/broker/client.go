@@ -443,8 +443,8 @@ func (c *Client) Work(ctx context.Context) (ready, recover []string, err error) 
 	return ready, recover, nil
 }
 
-// Recovery fetches the proposal for a previously claimed request using executor capabilities.
-func (c *Client) Recovery(ctx context.Context, requestID string) (map[string]any, error) {
+// Recovery fetches and strictly validates the proposal for a previously claimed request.
+func (c *Client) Recovery(ctx context.Context, requestID string) (*policy.Proposal, error) {
 	normID, err := policy.ParseUUID(requestID)
 	if err != nil {
 		return nil, unifi.NewError(unifi.CodeInputInvalid, "request_id must be a UUID")
@@ -453,11 +453,15 @@ func (c *Client) Recovery(ctx context.Context, requestID string) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	proposal, ok := resp["proposal"].(map[string]any)
-	if !ok || proposal == nil {
+	rawProposal, ok := resp["proposal"].(map[string]any)
+	if !ok || rawProposal == nil {
 		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid recovery proposal")
 	}
-	return proposal, nil
+	parsed, err := policy.ParseProposal(rawProposal)
+	if err != nil {
+		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid recovery proposal")
+	}
+	return parsed, nil
 }
 
 // Claim atomically claims one approved request using the executor capabilities header.
