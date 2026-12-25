@@ -27,11 +27,11 @@
 
 Model the module structure and CI discipline on `mikomiel/vikunja-agent-mcp`:
 
-- `go.mod`: `go 1.27.5`, single direct dependency `github.com/modelcontextprotocol/go-sdk v1.9.1`. Use the Go standard library for HTTP, TLS, Ed25519, IP/CIDR parsing (`net/netip`), CLI flags (`flag`), Unix datagram sockets (`net`), and canonical JSON encoding.
+- `go.mod`: `go 1.27.5`. The core packages (`internal/{runtime,unifi,policy,broker,firewall}`) and `cmd/unifi-firewall-executor` use the Go 1.27.5 standard library only (zero external dependencies) for HTTP, TLS, Ed25519, IP/CIDR parsing (`net/netip`), CLI flags (`flag`), Unix datagram sockets (`net`), and canonical JSON encoding. The single direct dependency `github.com/modelcontextprotocol/go-sdk v1.9.1` is required only when wiring `internal/tools` and `cmd/unifi-agent-mcp`.
 - Keep `internal/` boundaries narrow and single-owner:
   - `cmd/unifi-agent-mcp/main.go`: CLI parsing (`--help`, `--version`, `--unsafe-direct-writes`, `--unsafe-direct-unscoped`), mode resolution, server startup, `sd_notify`.
   - `cmd/unifi-firewall-executor/main.go`: CLI parsing (`--help`, `--version`), one-shot drain default, opt-in daemon polling loop (`UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=1..60`), `sd_notify`.
-  - `internal/runtime/`: `*_FILE` secret resolution (mutually exclusive with direct env var, rejects empty/unreadable files with exit `2`), strict ASCII int/bool parsers, `SystemdNotifier` (`READY=1`, `WATCHDOG=1`, `STOPPING=1`), version lookup (`-ldflags` override falling back to `debug.ReadBuildInfo()`), structured JSON stderr logger.
+  - `internal/runtime/`: `*_FILE` secret resolution (mutually exclusive with direct env var, rejects empty/unreadable files with exit `2`), strict ASCII int/bool parsers, named configuration errors (`#55`: `<STABLE_CODE>: <SETTING_NAME>: <fixed short reason>`), `SystemdNotifier` (`READY=1`, `WATCHDOG=1`, `STOPPING=1`), version lookup (`-ldflags` override falling back to `debug.ReadBuildInfo()`), structured JSON stderr logger.
   - `internal/unifi/`: shared persistent `http.Transport`, leaf-cert pinning, redirect refusal, 1 MiB response cap, bounded concurrent detail fetches, pagination (`get_all`), `?filter=` query builder with fallback, 9 read-only builders and secret-free allowlists.
   - `internal/policy/`: canonical JSON serializer, extended v10.6+/v11.1 firewall selector types, `PolicyScope`, `CreateRule`/`EditRule`/`RuleOrder`, `TrafficListBody`, fail-closed `scan_references`, hard-blocked operation checks, read-back normalization and comparison.
   - `internal/broker/`: mTLS `http.Transport`, `X-UniFi-Executor-Capabilities`, 64 KiB cap, 32 KiB canonical proposal cap, HTTP `429` -> `UNIFI_BROKER_RATE_LIMITED`, `GET /v1/unifi/requests` with `404`/`405` -> `UNIFI_BROKER_UNSUPPORTED`, OpenSSH Ed25519 public key parser + grant verifier.
@@ -131,7 +131,7 @@ Every read-only tool returns `unifi-read.v1`, enforces `MAX_RESPONSE_BYTES` and 
 - Mode 2 proposal tools (`unifi_firewall_*_request`, `unifi_traffic_list_*_request`): `readOnlyHint: false`, `destructiveHint: false` (broker queue submission only; no controller write without passkey approval), `idempotentHint: false`, `openWorldHint: true`.
 - Mode 3 direct tools (`unifi_firewall_*_direct`, `unifi_traffic_list_*_direct`): `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`.
 
-### 6. Broker, Extended Selector, and Structured Log Alignment (Refs #48)
+### 6. Broker, Extended Selector, Configuration Error, Exit Code, and Structured Log Alignment (Refs #48, #55, #56)
 
 - **Extended v10.6+/v11.1 selectors in `internal/policy/` (read + write + `list_references` + read-back):**
   - `IPV6_IID` (`ipv6IidFilter`: `ipv6Iid`, `matchOpposite`): valid on `IPV6` and `IPV4_AND_IPV6`, refused on `IPV4`. Canonicalized to lower-case hex suffix/interface ID format accepted by the API.
@@ -148,6 +148,19 @@ Every read-only tool returns `unifi-read.v1`, enforces `MAX_RESPONSE_BYTES` and 
 - **Structured JSON executor logs on `stderr`:**
   - `unifi.executor.outcome`: include `"level"` (`"info"` for `succeeded`, `"warning"` for `refused`, `"error"` for `failed`/`uncertain`) along with `event`, `phase`, `request_id`, `operation`, `state`, `code`, and optional `observed_policy_id` / `observed_list_id`.
   - `unifi.executor.error`: replace unstructured stderr error strings with `{"code":"...","event":"unifi.executor.error","level":"error","request_id":"..."}` (`request_id` omitted for pass-level failures such as `broker.work()` errors). Never include secret material, raw URLs with credentials, or upstream bodies.
+- **Named configuration errors (#55):**
+  - Keep the stable error codes and exit code `2` on both `unifi-agent-mcp` and `unifi-firewall-executor`, printing `<STABLE_CODE>: <SETTING_NAME>: <fixed short reason>` to `stderr`:
+    - `UNIFI_EXECUTOR_CONFIG: UNIFI_NETWORK_WRITE_KEY_FILE: file is unreadable`
+    - `UNIFI_EXECUTOR_CONFIG: UNIFI_BROKER_EXECUTOR_IDENTITY: not set`
+    - `UNIFI_MCP_CONFIG: UNIFI_MCP_PORT: must be an integer from 1 to 65535`
+    - `UNIFI_EXECUTOR_CONFIG: UNIFI_FIREWALL_SCOPE_FILE: invalid at targets.0.site_id`
+  - Cover controller URL/timeout and broker client settings as well. Never print arbitrary exception text or raw input values; for `scope.json` errors, print only the field path (e.g., `targets.0.site_id`). An invalid `UNIFI_MCP_PORT` in read-only mode must not mention approval.
+  - Required unit test: place a unique marker value into every secret env var and file and verify zero markers appear on `stderr`.
+- **One-shot executor exit codes (#56):**
+  - `0`: queue read, and every request ended as `succeeded` or `refused`, or the queue was empty.
+  - `1`: queue could not be read (e.g., broker unavailable), a request failed, or any outcome was `uncertain` in either `execute` or `reconcile` (remaining queue requests are still processed).
+  - `2`: configuration error (retrying will not help; matches `RestartPreventExitStatus=2`).
+  - Daemon mode stays unchanged and continues across transient failures.
 - **In-flight request listing (`unifi_firewall_list_requests`, #30):**
   - Input: optional `status` filter (`pending`, `approved`, `denied`, `expired`) and `limit` (`1..100`, default `20`).
   - Calls `GET /v1/unifi/requests` with requester mTLS identity and query params.
@@ -158,17 +171,17 @@ Every read-only tool returns `unifi-read.v1`, enforces `MAX_RESPONSE_BYTES` and 
 
 - **Static binaries:** `CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go build -trimpath -ldflags "-s -w -X main.version=<ver>"` for both `cmd/unifi-agent-mcp` and `cmd/unifi-firewall-executor`.
 - **Deterministic 4-platform PyPI wheels (`scripts/build_wheels.py`):**
-  - Target wheel tags:
-    - `linux/amd64` -> `manylinux_2_17_x86_64`
-    - `linux/arm64` -> `manylinux_2_17_aarch64`
-    - `darwin/amd64` -> `macosx_11_0_x86_64`
-    - `darwin/arm64` -> `macosx_11_0_arm64`
-  - Pure stdlib Python script reading `SOURCE_DATE_EPOCH`, sorting zip entries, setting deterministic timestamps and `0755` permissions on bundled binaries, `Root-Is-Purelib: false`, `py3-none-<platform>` wheel tag, bundling both binaries in package data with thin Python console-script shims that `os.execv` the matching static executable so `uvx unifi-agent-mcp` and `uv tool install unifi-agent-mcp` continue to work transparently.
+  - Target wheel tags (matching sibling `mikomiel/vikunja-agent-mcp`; Go 1.27 targets macOS 13+):
+    - `linux/amd64` -> `manylinux_2_17_x86_64.musllinux_1_2_x86_64`
+    - `linux/arm64` -> `manylinux_2_17_aarch64.musllinux_1_2_aarch64`
+    - `darwin/amd64` -> `macosx_13_0_x86_64`
+    - `darwin/arm64` -> `macosx_13_0_arm64`
+  - Pure stdlib Python script reading `SOURCE_DATE_EPOCH` (or commit timestamp), sorting zip entries, setting deterministic timestamps and `0755` permissions on bundled binaries, `Root-Is-Purelib: false`, `py3-none-<platform>` wheel tags, placing both static binaries directly into `{dist}.data/scripts/unifi-agent-mcp` and `{dist}.data/scripts/unifi-firewall-executor` (no Python wrapper shims), and embedding the Go stdlib and third-party license files under `.dist-info/licenses/` so `uvx unifi-agent-mcp` and `uv tool install unifi-agent-mcp` work transparently.
 - **Releases and provenance:**
   - Tag-triggered `release.yml` retains top-level `permissions: {}` and the isolated `pypi` job for trusted publishing, builds all four wheels plus raw tarballs/checksums (`SHA256SUMS`), emits GitHub build provenance attestations (`gh attestation verify`), and keeps immutable releases.
   - Switch `release-please-config.json` from Python/`uv.lock` to Go/version manifest updates aligned with `v1.0.0`.
 - **CI hygiene (`ci.yml`):**
-  - `go mod tidy -diff`, `go mod verify`, `gofmt -l .`, `go vet ./...`, `go test -race -shuffle=on -timeout 120s ./...`, cross-build all four target platforms, `tests/contract/run.py` against both static binaries, `public-content` (`gitleaks` + `scripts/check_estate_identifiers.py`), `dependency-review`.
+  - `go mod tidy -diff`, `go mod verify`, `gofmt -l .`, `go vet ./...`, `go test -race -shuffle=on -timeout 120s ./...`, cross-build all four target platforms, `tests/contract/runner.py` against both static binaries, `public-content` (shared `merge-guard` reusable scan), `dependency-review`.
   - Ensure CodeQL covers Go once `go.mod` lands — automatically via GitHub CodeQL Default Setup (currently enabled on `mikomiel/unifi-agent-mcp`), or by updating `.github/workflows/codeql.yml` if Advanced Setup is configured.
   - Update `.github/dependabot.yml` to replace any Python/`uv` updates (#32) with grouped weekly `gomod` updates.
 - **Resource and startup budgets:**
