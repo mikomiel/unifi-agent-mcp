@@ -1,6 +1,6 @@
 # Split-Privilege Deployment Guide
 
-This guide describes how to deploy `unifi-agent-mcp` alongside [privilege-broker](https://github.com/mikomiel/privilege-broker) (`0.4.0` or later) using dedicated OS accounts, split controller credentials, mTLS broker identities, and network-layer admission.
+This guide describes how to deploy `unifi-agent-mcp` v1 (static Go binaries) alongside [privilege-broker](https://github.com/mikomiel/privilege-broker) (`0.4.0` or later) using dedicated OS accounts, split controller credentials, mTLS broker identities, and network-layer admission.
 
 Blank templates for every file below live under [`docs/examples/`](examples/).
 
@@ -38,7 +38,7 @@ Keep the requester endpoint (`unifi-firewall-mcp`) and the executor (`unifi-fire
 
 ## Choosing an Approval Endpoint Mode
 
-`unifi-agent-mcp` supports two approval-mode transport layouts:
+`unifi-agent-mcp` supports two Mode 2 approval transport layouts:
 
 1. **Bearer-token loopback mode (default)**
    - Leave `UNIFI_MCP_ISOLATED_APPROVAL` unset (or `0`).
@@ -46,8 +46,12 @@ Keep the requester endpoint (`unifi-firewall-mcp`) and the executor (`unifi-fire
    - Binds strictly to loopback (`127.0.0.1`, `::1`, or `localhost`). Put a TLS reverse proxy in front if remote clients connect.
 2. **Isolated approval-endpoint mode (`UNIFI_MCP_ISOLATED_APPROVAL=1`)**
    - Intended when a dedicated service runs only for admitted requesters (for example, MCP clients that cannot attach custom `Authorization` headers) and admission is enforced by host firewall rules (`nftables`) or an authenticating proxy.
-   - Refuses to start if any `UNIFI_MCP_READ_TOKEN*` or `UNIFI_MCP_REQUEST_TOKEN*` variable is set.
+   - Refuses to start (exit code `2`) if any `UNIFI_MCP_READ_TOKEN*` or `UNIFI_MCP_REQUEST_TOKEN*` variable is set.
    - Refuses non-loopback `UNIFI_MCP_HOST` binds unless `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` is set explicitly.
+
+> **Mode 3 (Unsafe Direct — Not Recommended for Production)**
+>
+> `--unsafe-direct-writes` paired with `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK` runs direct controller writes from `unifi-agent-mcp` without `privilege-broker` or WebAuthn passkey approval. Avoid Mode 3 on production or shared networks; keep the Site Admin write key isolated in `unifi-firewall-executor`. If used in a disposable lab, note that hard blocks (`SYSTEM_DEFINED` rules, default-index `2147483647` rules, VLAN/zone deletion, device unadoption, and secret disclosure) remain enforced, every attempt writes a non-secret `unifi.direct.outcome` JSON audit record to `stderr`, and `--unsafe-direct-unscoped` waives site/zone targeting while still honoring `protected_policy_ids`, `allow_reorder`, and `traffic_list_exceptions` whenever `UNIFI_FIREWALL_SCOPE_FILE` is provided.
 
 ## Step 1: Create Accounts and Install the Package
 
@@ -59,15 +63,24 @@ sudo useradd --system --no-create-home --shell /usr/sbin/nologin unifi-firewall-
 sudo install -d -o root -g root -m 0755 /etc/unifi-agent-mcp
 ```
 
-Install one exact version from PyPI into an isolated environment and expose both commands under `/usr/local/bin/`:
+Install one exact version from PyPI into an isolated tool directory and expose both static Go binaries under `/usr/local/bin/`:
 
 ```sh
-sudo env UV_TOOL_DIR=/usr/local/lib/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/usr/local/lib/uv-python \
+sudo env UV_TOOL_DIR=/usr/local/lib/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
   uv tool install unifi-agent-mcp==X.Y.Z
 unifi-agent-mcp --version
+unifi-firewall-executor --version
 ```
 
-Each GitHub release has the same wheel with a build attestation. Check it with `gh attestation verify` before you install the file on a host without access to PyPI.
+Each [GitHub release](https://github.com/mikomiel/unifi-agent-mcp/releases) publishes four static platform wheels (`linux/amd64` glibc+musl, `linux/arm64` glibc+musl, `darwin/amd64`, `darwin/arm64`) with `SHA256SUMS` and build attestations. Verify the matching platform wheel with `gh attestation verify` before installing offline:
+
+```sh
+gh release download vX.Y.Z --repo mikomiel/unifi-agent-mcp --pattern '*.whl' --pattern SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify unifi_agent_mcp-X.Y.Z-*.whl --repo mikomiel/unifi-agent-mcp
+```
+
+Both binaries are static (`CGO_ENABLED=0`) and run without a Python runtime. Typical Linux `amd64` memory footprint is ~10–13 MiB RSS per process (see [architecture.md](architecture.md#measured-footprint--performance-linux-amd64-pr-80)).
 
 ## Step 2: Provision Controller Credentials and TLS Pin
 
@@ -76,7 +89,7 @@ On the UniFi controller:
 1. Export a controller backup and verify independent local console access.
 2. Create a read-only **Viewer** account and API key for inspection (`viewer.key`).
 3. Create a dedicated **Network Site Admin** local account and API key for writes (`write.key`). Keep VLANs, Networks, and Zones protected by keeping the write key isolated to `unifi-firewall-executor`.
-4. Save the verified controller leaf certificate PEM as `/etc/unifi-agent-mcp/controller-cert.pem` (`root:root 0644`).
+4. Save the verified controller leaf certificate PEM as `/etc/unifi-agent-mcp/controller-cert.pem` (`root:root 0644`). It must contain exactly one unexpired `CERTIFICATE` block.
 
 With `systemd >= 250`, keep raw secret files owned `root:root 0600` and project them into each unit with `LoadCredential=` (`%d/unifi-api-key` and `%d/unifi-write-key`):
 
@@ -127,14 +140,26 @@ sudo systemctl enable --now unifi-firewall-mcp.service unifi-firewall-executor.s
 sudo systemctl status unifi-firewall-mcp.service unifi-firewall-executor.service
 ```
 
-Notes on unit types:
+Startup configuration failures exit with code `2` and log named errors without echoing secret or input values (`#55`):
 
-- `unifi-firewall-executor.service` runs in daemon mode (`UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=5`) with `Type=notify` and `WatchdogSec=900s`. It emits `READY=1` after configuration validation, `WATCHDOG=1` after each queue drain pass, `STOPPING=1` on `SIGTERM`/`SIGINT`, and one non-secret single-line JSON outcome record (`unifi.executor.outcome`) on `stderr` for each executed or reconciled request.
+```text
+<CODE>: <SETTING_NAME>: <fixed short reason>
+```
+
+For example: `UNIFI_MCP_CONFIG: UNIFI_MCP_READ_TOKEN: must be at least 32 characters` or `UNIFI_EXECUTOR_CONFIG: UNIFI_FIREWALL_SCOPE_FILE: invalid at targets.0.site_id: must be a UUID`.
+
+Notes on unit types and executor modes:
+
+- `unifi-firewall-executor.service` runs in daemon mode (`UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=5`) with `Type=notify` and `WatchdogSec=900s`. It emits `READY=1` after configuration validation, `WATCHDOG=1` and `STATUS=broker=...` after each queue drain pass, `STOPPING=1` on `SIGTERM`/`SIGINT`, `unifi.executor.outcome` JSON records (including `level`), and `unifi.executor.error` JSON records on `stderr` for broker or per-request failures.
+- When run **without** `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` (for example via a `systemd` timer), `unifi-firewall-executor` drains the bounded queue once and exits (`#56`):
+  - `0`: queue empty, or every request finished `succeeded` or `refused` with no errors.
+  - `1`: broker unreachable, per-request error, or any request finished `failed` or `uncertain` (remaining queued items are still drained).
+  - `2`: configuration error.
 - `unifi-firewall-mcp.service` runs with `Type=notify` and `WatchdogSec=120s` (emitting `READY=1` after the HTTP socket binds, `WATCHDOG=1` heartbeats, and `STOPPING=1` on shutdown) and serves an unauthenticated `GET /health` probe returning `{"status":"ok","service":"unifi-agent-mcp"}`.
 
 ## Step 7: Smoke-Test and Canary Verification
 
-1. Connect an MCP client using [`docs/examples/mcp-client.json`](examples/mcp-client.json) and call `unifi_config_map` and `unifi_firewall_policies`. Replace `203.0.113.10` with the MCP server host IP (and ensure the client host IP is admitted in `admitted_clients_v4`); for local `unifi-readonly` stdio inspection, supply a Viewer API key readable by the client user (or `UNIFI_NETWORK_API_KEY_FILE` pointing to a client-readable file, never a `root:root 0600` server secret).
+1. Connect an MCP client using [`docs/examples/mcp-client.json`](examples/mcp-client.json) and call `unifi_config_map` and `unifi_firewall_policies`. Replace `203.0.113.10` with the MCP server host IP (and ensure the client host IP is admitted in `admitted_clients_v4`); for local `unifi-readonly` `stdio` inspection, supply a Viewer API key readable by the client user (or `UNIFI_NETWORK_API_KEY_FILE` pointing to a client-readable file, never a `root:root 0600` server secret).
 2. Confirm refusals first (no broker submission or controller write):
    - Try updating a `SYSTEM_DEFINED` or `protected_policy_ids` policy (`UNIFI_TARGET_REFUSED`).
 3. Propose creating a **disabled** test rule inside an admitted `targets` pair (`unifi_firewall_create_request`), approve via the returned passkey `approval_url`, and confirm `unifi_firewall_request_status` reaches `succeeded` / `UNIFI_VERIFIED`.
