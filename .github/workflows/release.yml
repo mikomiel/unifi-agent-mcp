@@ -22,7 +22,7 @@ jobs:
       version: ${{ steps.verify.outputs.version }}
     steps:
       - id: verify
-        uses: mikomiel/merge-guard/actions/release-verify@994f522a7f69c993807d66693d0d294812d82cf6  # v0.12.0
+        uses: mikomiel/merge-guard/actions/release-verify@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6  # v0.19.0
 
   wheels:
     needs: verify
@@ -135,6 +135,6 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@994f522a7f69c993807d66693d0d294812d82cf6  # v0.12.0
+      - uses: mikomiel/merge-guard/actions/release-finalize@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6  # v0.19.0
         with:
           pypi-project: unifi-agent-mcp
