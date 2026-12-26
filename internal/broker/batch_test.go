@@ -78,7 +78,7 @@ func TestBrokerBatchResultStatusListAndMarshal(t *testing.T) {
 				}
 			}`))
 		case r.Method == http.MethodGet && r.URL.Path == broker.Prefix:
-			// Compact summary omits steps.
+			// Compact summary returns counts only (omits created/updated/deleted ID lists and steps).
 			_, _ = w.Write([]byte(`{"requests":[{
 				"request_id":"` + testReqID + `",
 				"operation":"policy_batch",
@@ -90,9 +90,6 @@ func TestBrokerBatchResultStatusListAndMarshal(t *testing.T) {
 					"state":"succeeded",
 					"code":"UNIFI_VERIFIED",
 					"batch":{
-						"created_policy_ids":[{"step_index":0,"client_ref":null,"policy_id":"` + batchTestPol1 + `"}],
-						"updated_policy_ids":[],
-						"deleted_policy_ids":[],
 						"reorder_status":"none",
 						"steps_total":1,
 						"steps_attempted":1,
@@ -141,10 +138,41 @@ func TestBrokerBatchResultStatusListAndMarshal(t *testing.T) {
 
 	list, err := client.ListRequests(t.Context(), "", 10)
 	if err != nil {
-		t.Fatalf("ListRequests with omitted steps failed: %v", err)
+		t.Fatalf("ListRequests with compact summary failed: %v", err)
 	}
-	if len(list) != 1 || list[0].Result == nil || list[0].Result.Batch == nil || len(list[0].Result.Batch.Steps) != 0 {
+	if len(list) != 1 || list[0].Result == nil || list[0].Result.Batch == nil ||
+		list[0].Result.Batch.Steps != nil || list[0].Result.Batch.CreatedPolicyIDs != nil ||
+		list[0].Result.Batch.UpdatedPolicyIDs != nil || list[0].Result.Batch.DeletedPolicyIDs != nil {
 		t.Fatalf("unexpected compact summary: %+v", list)
+	}
+	summaryJSON, err := json.Marshal(list[0].Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, detailOnly := range []string{"created_policy_ids", "updated_policy_ids", "deleted_policy_ids", "steps"} {
+		if strings.Contains(string(summaryJSON), `"`+detailOnly+`":`) {
+			t.Fatalf("compact summary JSON must omit %s: %s", detailOnly, summaryJSON)
+		}
+	}
+	// Full BatchResult with non-nil empty slices must keep [] for POST /result compatibility.
+	fullEmpty := &broker.BatchResult{
+		CreatedPolicyIDs: []broker.BatchCreatedID{},
+		UpdatedPolicyIDs: []string{},
+		DeletedPolicyIDs: []string{},
+		ReorderStatus:    "none",
+		StepsTotal:       1,
+		StepsAttempted:   1,
+		StepsVerified:    0,
+		Steps:            []broker.BatchStepResult{{Index: 0, Op: policy.OpDelete, PolicyID: new(batchTestPol1), Status: "uncertain"}},
+	}
+	fullEmptyJSON, err := json.Marshal(fullEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"created_policy_ids":[]`, `"updated_policy_ids":[]`, `"deleted_policy_ids":[]`} {
+		if !strings.Contains(string(fullEmptyJSON), want) {
+			t.Fatalf("full BatchResult JSON missing %s: %s", want, fullEmptyJSON)
+		}
 	}
 }
 
@@ -207,6 +235,126 @@ func TestParseRequestResultRejections(t *testing.T) {
 			b["updated_policy_ids"] = []any{marker}
 			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
 		}(), false},
+		{"steps_verified mismatch with not_attempted steps", func() map[string]any {
+			b := validBatch()
+			b["created_policy_ids"] = []any{}
+			b["steps_attempted"] = int64(0)
+			b["steps_verified"] = int64(1)
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "create", "client_ref": "ref:a", "policy_id": nil, "status": "not_attempted"},
+			}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"steps_verified mismatch with not_attempted steps exact counts", func() map[string]any {
+			b := validBatch()
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "create", "client_ref": "ref:a", "policy_id": nil, "status": "not_attempted"},
+			}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"steps_attempted mismatch against verified plus uncertain", func() map[string]any {
+			b := validBatch()
+			b["steps_total"] = int64(2)
+			b["steps_attempted"] = int64(1)
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "create", "client_ref": "ref:a", "policy_id": batchTestPol1, "status": "verified"},
+				map[string]any{"index": int64(1), "op": "update", "policy_id": batchTestPol2, "status": "uncertain"},
+			}
+			return map[string]any{"state": "uncertain", "code": "UNIFI_BATCH_PARTIAL_UNCERTAIN", "batch": b}
+		}(), false},
+		{"failed_step_index points to verified step", func() map[string]any {
+			b := validBatch()
+			b["failed_step_index"] = int64(0)
+			return map[string]any{"state": "uncertain", "code": "UNIFI_BATCH_PARTIAL_UNCERTAIN", "batch": b}
+		}(), false},
+		{"created_policy_ids uuid mismatch", func() map[string]any {
+			b := validBatch()
+			b["created_policy_ids"] = []any{map[string]any{"step_index": int64(0), "client_ref": "ref:a", "policy_id": batchTestPol2}}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"created_policy_ids client_ref mismatch", func() map[string]any {
+			b := validBatch()
+			b["created_policy_ids"] = []any{map[string]any{"step_index": int64(0), "client_ref": "ref:other", "policy_id": batchTestPol1}}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"updated_policy_ids mismatch", func() map[string]any {
+			b := validBatch()
+			b["created_policy_ids"] = []any{}
+			b["updated_policy_ids"] = []any{batchTestPol2}
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "update", "policy_id": batchTestPol1, "status": "verified"},
+			}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"deleted_policy_ids mismatch", func() map[string]any {
+			b := validBatch()
+			b["created_policy_ids"] = []any{}
+			b["deleted_policy_ids"] = []any{batchTestPol2}
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "delete", "policy_id": batchTestPol1, "status": "verified"},
+			}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"non-sequential step indices", func() map[string]any {
+			b := validBatch()
+			b["steps_total"] = int64(2)
+			b["steps_attempted"] = int64(2)
+			b["steps_verified"] = int64(2)
+			b["updated_policy_ids"] = []any{batchTestPol2}
+			b["steps"] = []any{
+				map[string]any{"index": int64(1), "op": "update", "policy_id": batchTestPol2, "status": "verified"},
+				map[string]any{"index": int64(0), "op": "create", "client_ref": "ref:a", "policy_id": batchTestPol1, "status": "verified"},
+			}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"update step null policy_id", func() map[string]any {
+			b := validBatch()
+			b["created_policy_ids"] = []any{}
+			b["steps_verified"] = int64(0)
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "update", "policy_id": nil, "status": "uncertain"},
+			}
+			return map[string]any{"state": "uncertain", "code": "UNIFI_READBACK_UNVERIFIED", "batch": b}
+		}(), false},
+		{"verified create step null policy_id", func() map[string]any {
+			b := validBatch()
+			b["created_policy_ids"] = []any{}
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "create", "client_ref": "ref:a", "policy_id": nil, "status": "verified"},
+			}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"update step explicit null client_ref", func() map[string]any {
+			b := validBatch()
+			b["created_policy_ids"] = []any{}
+			b["updated_policy_ids"] = []any{batchTestPol1}
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "update", "client_ref": nil, "policy_id": batchTestPol1, "status": "verified"},
+			}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"omitted created_policy_ids when disallowed", func() map[string]any {
+			b := validBatch()
+			delete(b, "created_policy_ids")
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"omitted updated_policy_ids when disallowed", func() map[string]any {
+			b := validBatch()
+			delete(b, "updated_policy_ids")
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"omitted deleted_policy_ids when disallowed", func() map[string]any {
+			b := validBatch()
+			delete(b, "deleted_policy_ids")
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"omitted steps mismatch still rejected in summary when steps present", func() map[string]any {
+			b := validBatch()
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "create", "client_ref": "ref:a", "policy_id": nil, "status": "not_attempted"},
+			}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

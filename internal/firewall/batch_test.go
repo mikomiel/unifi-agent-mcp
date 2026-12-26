@@ -3,6 +3,8 @@ package firewall_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	json "encoding/json/v2"
 	"net/http"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mikomiel/unifi-agent-mcp/internal/broker"
 	"github.com/mikomiel/unifi-agent-mcp/internal/firewall"
 	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
 	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
@@ -453,6 +456,96 @@ func TestExecuteBatchDirectAndPanicRecovery(t *testing.T) {
 			steps[1].(map[string]any)["status"] != "uncertain" ||
 			steps[2].(map[string]any)["status"] != "not_attempted" {
 			t.Fatalf("unexpected panic step statuses: %v", steps)
+		}
+	})
+}
+
+func TestExecuteBatchMode2PanicRecovery(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	t.Run("panic before writeSent returns refused with zero writes", func(t *testing.T) {
+		api := newBatchFakeAPI()
+		ctrl := firewall.NewController(api, testScope(true, nil), policy.ScopeOptions{})
+		prop, err := ctrl.BatchPreview(t.Context(), testSite, testSrcZone, testDstZone,
+			[]firewall.BatchStepInput{{Op: policy.OpCreate, ClientRef: "ref:a", Rule: sampleRuleBody("A")}}, nil, "panic pre")
+		if err != nil {
+			t.Fatal(err)
+		}
+		api.panicBeforeWrite = true
+		out := firewall.Execute(t.Context(), ctrl, prop, now.Unix()+60, nowFn)
+		if out.State != "refused" || out.Code != unifi.CodeUpstreamUnavailable || out.Batch != nil || len(api.base.writes) != 0 {
+			t.Fatalf("Execute pre-write panic = (%+v, writes=%d)", out, len(api.base.writes))
+		}
+	})
+
+	t.Run("panic mid-batch reports partial uncertain via RunReady without replay", func(t *testing.T) {
+		api := newBatchFakeAPI()
+		ctrl := firewall.NewController(api, testScope(true, nil), policy.ScopeOptions{})
+		prop, err := ctrl.BatchPreview(t.Context(), testSite, testSrcZone, testDstZone, []firewall.BatchStepInput{
+			{Op: policy.OpCreate, ClientRef: "ref:a", Rule: sampleRuleBody("A")},
+			{Op: policy.OpUpdate, PolicyID: testPol1, Edit: map[string]any{"name": "Updated"}},
+			{Op: policy.OpDelete, PolicyID: testPol2},
+		}, nil, "panic mid mode2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		api.panicAtWrite = 2
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const identity = "executor.example.test"
+		brk := &fakeBroker{
+			ready: []string{testReq1},
+			claims: map[string]map[string]any{
+				testReq1: signClaim(t, priv, identity, testReq1, prop, now.Unix()-5, now.Unix()+60),
+			},
+			reported: map[string]map[string]any{},
+		}
+		var stderr bytes.Buffer
+		exitCode, err := firewall.RunReady(t.Context(), brk, ctrl, identity, pub, &stderr, nowFn)
+		if err != nil || exitCode != 1 {
+			t.Fatalf("RunReady = (%d, %v), want (1, nil)", exitCode, err)
+		}
+		if len(api.base.writes) != 2 {
+			t.Fatalf("writes = %d, want 2 (no replay)", len(api.base.writes))
+		}
+		rep := brk.reported[testReq1]
+		if rep == nil || rep["state"] != "uncertain" || rep["code"] != unifi.CodeBatchPartialUncertain {
+			t.Fatalf("reported = %+v", rep)
+		}
+		batch, ok := rep["batch"].(*broker.BatchResult)
+		if !ok || batch == nil {
+			t.Fatalf("reported batch missing: %+v", rep)
+		}
+		if len(batch.CreatedPolicyIDs) != 1 || batch.CreatedPolicyIDs[0].PolicyID != api.createdIDs[0] ||
+			batch.Steps[0].Status != "verified" || batch.Steps[1].Status != "uncertain" ||
+			batch.Steps[2].Status != "not_attempted" || batch.FailedStepIndex == nil || *batch.FailedStepIndex != 1 {
+			t.Fatalf("unexpected reported batch: %+v", batch)
+		}
+		if !strings.Contains(stderr.String(), `"event":"unifi.executor.outcome"`) || !strings.Contains(stderr.String(), unifi.CodeBatchPartialUncertain) {
+			t.Fatalf("stderr missing outcome event: %s", stderr.String())
+		}
+	})
+
+	t.Run("panic during final ordering keeps all verified IDs", func(t *testing.T) {
+		api := newBatchFakeAPI()
+		ctrl := firewall.NewController(api, testScope(true, nil), policy.ScopeOptions{})
+		prop, err := ctrl.BatchPreview(t.Context(), testSite, testSrcZone, testDstZone, []firewall.BatchStepInput{
+			{Op: policy.OpCreate, ClientRef: "ref:a", Rule: sampleRuleBody("A")},
+			{Op: policy.OpUpdate, PolicyID: testPol1, Edit: map[string]any{"name": "Updated"}},
+		}, &policy.RuleOrder{BeforeSystemDefined: []string{}, AfterSystemDefined: []string{"ref:a", testPol1, testPol2}}, "panic reorder mode2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		api.panicAtWrite = 3
+		out := firewall.Execute(t.Context(), ctrl, prop, now.Unix()+60, nowFn)
+		if out.State != "uncertain" || out.Code != unifi.CodeBatchPartialUncertain || out.Batch == nil ||
+			out.Batch.ReorderStatus != "uncertain" || out.Batch.FailedStepIndex != nil ||
+			len(out.Batch.CreatedPolicyIDs) != 1 || len(out.Batch.UpdatedPolicyIDs) != 1 ||
+			len(api.base.writes) != 3 {
+			t.Fatalf("Execute reorder panic = (%+v, writes=%d)", out, len(api.base.writes))
 		}
 	})
 }

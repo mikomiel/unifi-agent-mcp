@@ -68,7 +68,7 @@ Before any controller write is dispatched, `unifi-agent-mcp`, `privilege-broker`
 
 ### Requirement: Mid-batch failure halts without blind retry and reconciles read-only
 
-Once step `0` is dispatched, the executor SHALL NEVER automatically retry a failed write or issue compensating rollback writes. Any mid-batch failure, timeout, read-back mismatch, grant expiry before a later step, or panic SHALL halt immediately, record structured per-step status and verified applied IDs in `result.batch`, and report `state: "uncertain"`. Recovery via `recover_ids` SHALL perform controller `GET` calls only.
+Once step `0` is dispatched, the executor SHALL NEVER automatically retry a failed write or issue compensating rollback writes. Any mid-batch failure, timeout, read-back mismatch, grant expiry before a later step, or panic SHALL halt immediately, record structured per-step status and verified applied IDs in `result.batch`, and report `state: "uncertain"` (Mode 2 `Execute` recovers and returns the outcome for `RunReady` reporting; Mode 3 `ExecuteBatchDirect` emits `unifi.direct.outcome` before re-panicking). Recovery via `recover_ids` SHALL perform controller `GET` calls only.
 
 #### Scenario: Step zero fails or loses response before confirming any ID
 

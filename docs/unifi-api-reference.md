@@ -58,7 +58,7 @@ All 9 diagnostic tools return the [`unifi-read.v1`](architecture.md#unifi-readv1
 | `UNSUPPORTED_WRITE_PROFILE` | `info` | `USER_DEFINED` policy contains one of the extended selector keys (`domainFilter`, `regionFilter`, `applicationFilter`, `applicationCategoryFilter`, `siteToSiteVpnTunnelFilter`, `ipv6IidFilter`, `typenameFilter`). |
 | `UNREFERENCED_TRAFFIC_LIST` | `info` | Traffic matching list is not referenced by any firewall policy (skipped when the policy scan is truncated). |
 
-### Mode 2 Approval, Status & Listing Tools (9 tools)
+### Mode 2 Approval, Status & Listing Tools (10 tools)
 
 Preview calls use **only `GET`** against the controller. Writes execute strictly inside `unifi-firewall-executor` after Ed25519 grant verification and drift re-check.
 
@@ -71,6 +71,7 @@ Preview calls use **only `GET`** against the controller. Writes execute strictly
 | `unifi_firewall_update_request` | `GET .../firewall/policies/{id}`<br>`GET .../firewall/policies/ordering`<br>`GET .../traffic-matching-lists/{listId}` (for each ref) | `PUT /v1/sites/{siteId}/firewall/policies/{id}` | `GET .../firewall/policies/ordering`<br>`GET .../firewall/policies/{id}` |
 | `unifi_firewall_delete_request` | `GET .../firewall/policies/{id}`<br>`GET .../firewall/policies/ordering` | `DELETE /v1/sites/{siteId}/firewall/policies/{id}` | `GET .../firewall/policies/ordering`<br>`GET .../firewall/policies/{id}` (expects HTTP `404` / `UNIFI_API_UNSUPPORTED`) |
 | `unifi_firewall_reorder_request` | `GET .../firewall/policies/ordering` | `PUT /v1/sites/{siteId}/firewall/policies/ordering?sourceFirewallZoneId=...&destinationFirewallZoneId=...` | `GET .../firewall/policies/ordering` (exact array equality) |
+| `unifi_firewall_batch_request` | `GET .../firewall/policies/ordering`<br>`GET .../firewall/policies/{id}` (per update/delete step)<br>`GET .../traffic-matching-lists/{listId}` (per ref) | Sequential `POST`/`PUT`/`DELETE` steps plus optional final `PUT .../ordering` (no retry/rollback) | Per-step read-back + final ordering read-back (skips redundant `PUT` via `skipped_already_matched`) |
 | `unifi_traffic_list_create_request` | Scope check only | `POST /v1/sites/{siteId}/traffic-matching-lists` | `GET .../traffic-matching-lists/{id}` |
 | `unifi_traffic_list_update_request` | `GET .../traffic-matching-lists/{id}`<br>Full paginated `GET .../firewall/policies` scan | `PUT /v1/sites/{siteId}/traffic-matching-lists/{id}` | `GET .../traffic-matching-lists/{id}` |
 | `unifi_traffic_list_delete_request` | `GET .../traffic-matching-lists/{id}`<br>Full paginated `GET .../firewall/policies` scan | `DELETE /v1/sites/{siteId}/traffic-matching-lists/{id}` | `GET .../traffic-matching-lists/{id}` (expects HTTP `404` / `UNIFI_API_UNSUPPORTED`) |
@@ -79,14 +80,15 @@ Preview calls use **only `GET`** against the controller. Writes execute strictly
 
 *(`...` abbreviates `/v1/sites/{siteId}`.)*
 
-### Mode 3 Direct Mutation Tools (7 tools, opt-in only)
+### Mode 3 Direct Mutation Tools (8 tools, opt-in only)
 
-When launched with both `--unsafe-direct-writes` and `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`, the server exposes these 7 tools alongside the 9 diagnostic tools. All 7 declare `ToolAnnotations`: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`. Each performs the same preview, drift re-check, single write (no replay), and single-pass read-back as the corresponding Mode 2 executor operation, emitting `unifi.direct.outcome` JSON to `stderr`:
+When launched with both `--unsafe-direct-writes` and `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`, the server exposes these 8 tools alongside the 9 diagnostic tools. All 8 declare `ToolAnnotations`: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`. Single-operation tools perform the same preview, drift re-check, single write (no replay), and single-pass read-back as Mode 2; `unifi_firewall_batch_direct` runs the shared sequential batch engine with per-step read-back and panic recovery. All 8 emit `unifi.direct.outcome` JSON to `stderr`:
 
 - `unifi_firewall_create_direct`
 - `unifi_firewall_update_direct`
 - `unifi_firewall_delete_direct`
 - `unifi_firewall_reorder_direct`
+- `unifi_firewall_batch_direct`
 - `unifi_traffic_list_create_direct`
 - `unifi_traffic_list_update_direct`
 - `unifi_traffic_list_delete_direct`
@@ -99,7 +101,7 @@ Do not confuse `privilege-broker` routes (`UNIFI_BROKER_URL`) with UniFi control
 | --- | --- | --- |
 | MCP requester | `POST /v1/unifi/requests` | `privilege-broker 0.4.0+` |
 | MCP requester | `GET /v1/unifi/requests/{requestId}` | Returns allowlisted status and execution result |
-| MCP requester | `GET /v1/unifi/requests` | Bounded summary list (`limit` `1`–`100`, default `20`); fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0` (`HTTP 404`/`405`) |
+| MCP requester | `GET /v1/unifi/requests` | Bounded summary list (`limit` `1`–`100`, default `20`); `policy_batch` results carry compact counts only (ID lists and `steps` live on `GET /v1/unifi/requests/{requestId}`); fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0` (`HTTP 404`/`405`) |
 | Operator browser | `GET/POST /v1/unifi/requests/{requestId}/approval`, `POST .../denial` | Served by `privilege-broker` |
 | Executor | `GET /v1/unifi/work` (with `X-UniFi-Executor-Capabilities`) | Returns up to `20` IDs each for `request_ids` and `recover_ids` |
 | Executor | `GET /v1/unifi/requests/{requestId}/recovery` (with capabilities header) | Read-only reconciliation proposal fetch |

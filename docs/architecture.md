@@ -188,7 +188,7 @@ X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch
 - Result payloads carry exactly the observed fields matching the operation family:
   - Policy operations (`create`, `update`, `delete`): `observed_policy_id` (UUID or `null`).
   - Traffic matching list operations (`traffic_list_*`): `observed_list_id` (UUID or `null`).
-  - Policy batch operations (`policy_batch`): `batch` (`created_policy_ids`, `updated_policy_ids`, `deleted_policy_ids`, `reorder_status`, `steps_total`, `steps_attempted`, `steps_verified`, `failed_step_index`, `steps` — mutually exclusive with `observed_*_id`; `steps` may be omitted on compact `GET /v1/unifi/requests` summaries).
+  - Policy batch operations (`policy_batch`): `batch` (`created_policy_ids`, `updated_policy_ids`, `deleted_policy_ids`, `reorder_status`, `steps_total`, `steps_attempted`, `steps_verified`, `failed_step_index`, `steps` — mutually exclusive with `observed_*_id`; `steps`, `created_policy_ids`, `updated_policy_ids`, and `deleted_policy_ids` may be omitted on compact `GET /v1/unifi/requests` summaries).
   - Reorder operations (`reorder`): no observed ID field.
 
 ### Canonical JSON, Proposal, Response & Grant Bounds

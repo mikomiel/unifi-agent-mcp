@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -83,16 +84,18 @@ type BatchStepResult struct {
 }
 
 // BatchResult holds bounded execution or reconciliation results for a policy_batch request.
+// Nil slices are omitted via omitzero for compact GET /v1/unifi/requests summaries;
+// non-nil empty slices are serialized as [] for full POST /result and GET /requests/{id} payloads.
 type BatchResult struct {
-	CreatedPolicyIDs []BatchCreatedID  `json:"created_policy_ids"`
-	UpdatedPolicyIDs []string          `json:"updated_policy_ids"`
-	DeletedPolicyIDs []string          `json:"deleted_policy_ids"`
+	CreatedPolicyIDs []BatchCreatedID  `json:"created_policy_ids,omitzero"`
+	UpdatedPolicyIDs []string          `json:"updated_policy_ids,omitzero"`
+	DeletedPolicyIDs []string          `json:"deleted_policy_ids,omitzero"`
 	ReorderStatus    string            `json:"reorder_status"`
 	StepsTotal       int               `json:"steps_total"`
 	StepsAttempted   int               `json:"steps_attempted"`
 	StepsVerified    int               `json:"steps_verified"`
 	FailedStepIndex  *int              `json:"failed_step_index"`
-	Steps            []BatchStepResult `json:"steps,omitempty"`
+	Steps            []BatchStepResult `json:"steps,omitzero"`
 }
 
 // RequestResult allowlists execution outcome fields reported by privilege-broker.
@@ -613,11 +616,11 @@ var (
 
 // ParseRequestResult validates an allowlisted broker RequestResult payload.
 // Exported for fuzz testing; callers outside broker tests normally use Status/ListRequests.
-func ParseRequestResult(raw any, allowOmittedSteps bool) (*RequestResult, error) {
-	return parseRequestResult(raw, allowOmittedSteps)
+func ParseRequestResult(raw any, allowSummary bool) (*RequestResult, error) {
+	return parseRequestResult(raw, allowSummary)
 }
 
-func parseRequestResult(raw any, allowOmittedSteps bool) (*RequestResult, error) {
+func parseRequestResult(raw any, allowSummary bool) (*RequestResult, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -630,7 +633,7 @@ func parseRequestResult(raw any, allowOmittedSteps bool) (*RequestResult, error)
 		if obj["observed_policy_id"] != nil || obj["observed_list_id"] != nil {
 			return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned conflicting single-op and batch outcome fields")
 		}
-		batch, err := parseBatchResult(rawBatch, allowOmittedSteps)
+		batch, err := parseBatchResult(rawBatch, allowSummary)
 		if err != nil {
 			return nil, err
 		}
@@ -648,7 +651,7 @@ func parseRequestResult(raw any, allowOmittedSteps bool) (*RequestResult, error)
 	}, nil
 }
 
-func parseBatchResult(raw any, allowOmittedSteps bool) (*BatchResult, error) {
+func parseBatchResult(raw any, allowSummary bool) (*BatchResult, error) {
 	invalid := func() (*BatchResult, error) {
 		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid batch outcome")
 	}
@@ -683,17 +686,42 @@ func parseBatchResult(raw any, allowOmittedSteps bool) (*BatchResult, error) {
 		}
 		failedStepIndex = &idx
 	}
-	created, err := parseBatchCreatedIDs(obj["created_policy_ids"], stepsTotal)
-	if err != nil {
-		return invalid()
+
+	var created []BatchCreatedID
+	if rawCreated, present := obj["created_policy_ids"]; !present || rawCreated == nil {
+		if !allowSummary {
+			return invalid()
+		}
+	} else {
+		parsed, err := parseBatchCreatedIDs(rawCreated, stepsTotal)
+		if err != nil {
+			return invalid()
+		}
+		created = parsed
 	}
-	updated, err := parseBatchUUIDSlice(obj["updated_policy_ids"])
-	if err != nil {
-		return invalid()
+	var updated []string
+	if rawUpdated, present := obj["updated_policy_ids"]; !present || rawUpdated == nil {
+		if !allowSummary {
+			return invalid()
+		}
+	} else {
+		parsed, err := parseBatchUUIDSlice(rawUpdated)
+		if err != nil {
+			return invalid()
+		}
+		updated = parsed
 	}
-	deleted, err := parseBatchUUIDSlice(obj["deleted_policy_ids"])
-	if err != nil {
-		return invalid()
+	var deleted []string
+	if rawDeleted, present := obj["deleted_policy_ids"]; !present || rawDeleted == nil {
+		if !allowSummary {
+			return invalid()
+		}
+	} else {
+		parsed, err := parseBatchUUIDSlice(rawDeleted)
+		if err != nil {
+			return invalid()
+		}
+		deleted = parsed
 	}
 	if len(created)+len(updated)+len(deleted) > stepsVerified {
 		return invalid()
@@ -702,7 +730,7 @@ func parseBatchResult(raw any, allowOmittedSteps bool) (*BatchResult, error) {
 	var steps []BatchStepResult
 	rawSteps, hasSteps := obj["steps"]
 	if !hasSteps || rawSteps == nil {
-		if !allowOmittedSteps {
+		if !allowSummary {
 			return invalid()
 		}
 	} else {
@@ -711,20 +739,20 @@ func parseBatchResult(raw any, allowOmittedSteps bool) (*BatchResult, error) {
 			return invalid()
 		}
 		steps = make([]BatchStepResult, 0, len(items))
-		seenIdx := make(map[int]struct{}, len(items))
-		for _, item := range items {
+		verifiedCount := 0
+		uncertainCount := 0
+		expectedCreated := make([]BatchCreatedID, 0)
+		expectedUpdated := make([]string, 0)
+		expectedDeleted := make([]string, 0)
+		for i, item := range items {
 			sobj, ok := item.(map[string]any)
 			if !ok || sobj == nil {
 				return invalid()
 			}
 			idx, ok := strictIntRange(sobj["index"], 0, stepsTotal-1)
-			if !ok {
+			if !ok || idx != i {
 				return invalid()
 			}
-			if _, dup := seenIdx[idx]; dup {
-				return invalid()
-			}
-			seenIdx[idx] = struct{}{}
 			op, ok := sobj["op"].(string)
 			if !ok {
 				return invalid()
@@ -740,19 +768,21 @@ func parseBatchResult(raw any, allowOmittedSteps bool) (*BatchResult, error) {
 				return invalid()
 			}
 			var clientRef *string
-			if rawRef, present := sobj["client_ref"]; present && rawRef != nil {
+			if rawRef, present := sobj["client_ref"]; present {
 				if op != policy.OpCreate {
 					return invalid()
 				}
-				refStr, ok := rawRef.(string)
-				if !ok {
-					return invalid()
+				if rawRef != nil {
+					refStr, ok := rawRef.(string)
+					if !ok {
+						return invalid()
+					}
+					normRef, err := policy.ParseClientRef(refStr)
+					if err != nil {
+						return invalid()
+					}
+					clientRef = &normRef
 				}
-				normRef, err := policy.ParseClientRef(refStr)
-				if err != nil {
-					return invalid()
-				}
-				clientRef = &normRef
 			}
 			var polID *string
 			if rawPID, present := sobj["policy_id"]; present && rawPID != nil {
@@ -766,6 +796,12 @@ func parseBatchResult(raw any, allowOmittedSteps bool) (*BatchResult, error) {
 				}
 				polID = &normPID
 			}
+			if op != policy.OpCreate && polID == nil {
+				return invalid()
+			}
+			if op == policy.OpCreate && status == "verified" && polID == nil {
+				return invalid()
+			}
 			steps = append(steps, BatchStepResult{
 				Index:     idx,
 				Op:        op,
@@ -773,16 +809,39 @@ func parseBatchResult(raw any, allowOmittedSteps bool) (*BatchResult, error) {
 				PolicyID:  polID,
 				Status:    status,
 			})
-		}
-		stepByIdx := make(map[int]BatchStepResult, len(steps))
-		for _, s := range steps {
-			stepByIdx[s.Index] = s
-		}
-		for _, c := range created {
-			s, exists := stepByIdx[c.StepIndex]
-			if !exists || s.Op != policy.OpCreate || s.Status != "verified" {
-				return invalid()
+			switch status {
+			case "verified":
+				verifiedCount++
+				switch op {
+				case policy.OpCreate:
+					expectedCreated = append(expectedCreated, BatchCreatedID{
+						StepIndex: idx,
+						ClientRef: clientRef,
+						PolicyID:  *polID,
+					})
+				case policy.OpUpdate:
+					expectedUpdated = append(expectedUpdated, *polID)
+				case policy.OpDelete:
+					expectedDeleted = append(expectedDeleted, *polID)
+				}
+			case "uncertain":
+				uncertainCount++
 			}
+		}
+		if verifiedCount != stepsVerified || verifiedCount+uncertainCount != stepsAttempted {
+			return invalid()
+		}
+		if failedStepIndex != nil && steps[*failedStepIndex].Status == "verified" {
+			return invalid()
+		}
+		if created != nil && !equalBatchCreatedIDs(created, expectedCreated) {
+			return invalid()
+		}
+		if updated != nil && !slices.Equal(updated, expectedUpdated) {
+			return invalid()
+		}
+		if deleted != nil && !slices.Equal(deleted, expectedDeleted) {
+			return invalid()
 		}
 	}
 
@@ -797,6 +856,24 @@ func parseBatchResult(raw any, allowOmittedSteps bool) (*BatchResult, error) {
 		FailedStepIndex:  failedStepIndex,
 		Steps:            steps,
 	}, nil
+}
+
+func equalBatchCreatedIDs(a, b []BatchCreatedID) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].StepIndex != b[i].StepIndex || a[i].PolicyID != b[i].PolicyID {
+			return false
+		}
+		if (a[i].ClientRef == nil) != (b[i].ClientRef == nil) {
+			return false
+		}
+		if a[i].ClientRef != nil && *a[i].ClientRef != *b[i].ClientRef {
+			return false
+		}
+	}
+	return true
 }
 
 func parseBatchCreatedIDs(raw any, stepsTotal int) ([]BatchCreatedID, error) {

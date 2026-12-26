@@ -95,9 +95,7 @@ func Execute(ctx context.Context, ctrl *Controller, p *policy.Proposal, expiresA
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	if p != nil && p.IsBatch() {
-		st := newBatchExecState(p)
-		state, code, batch := executeBatch(ctx, ctrl, p, expiresAt, now, true, &st)
-		return Outcome{State: state, Code: code, Batch: batch}
+		return executeBatchWithRecovery(ctx, ctrl, p, expiresAt, now)
 	}
 	if err := ctrl.Recheck(ctx, p); err != nil {
 		code := unifi.CodeOf(err)
@@ -123,6 +121,23 @@ func Execute(ctx context.Context, ctrl *Controller, p *policy.Proposal, expiresA
 		return makeOutcome(p, "succeeded", unifi.CodeVerified, observed)
 	}
 	return makeOutcome(p, "uncertain", unifi.CodeReadbackUnverified, observed)
+}
+
+func executeBatchWithRecovery(ctx context.Context, ctrl *Controller, p *policy.Proposal, expiresAt int64, now func() time.Time) (out Outcome) {
+	st := newBatchExecState(p)
+	defer func() {
+		if recover() != nil {
+			if st.writeSent {
+				st.markPanicUncertain()
+				state, code := classifyBatchOutcome(&st, len(p.Steps))
+				out = Outcome{State: state, Code: code, Batch: st.toResult(len(p.Steps))}
+			} else {
+				out = Outcome{State: "refused", Code: unifi.CodeUpstreamUnavailable}
+			}
+		}
+	}()
+	state, code, batch := executeBatch(ctx, ctrl, p, expiresAt, now, true, &st)
+	return Outcome{State: state, Code: code, Batch: batch}
 }
 
 // Reconcile resolves a previously claimed request through controller reads only.
