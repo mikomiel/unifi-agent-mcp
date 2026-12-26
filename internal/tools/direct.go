@@ -118,12 +118,12 @@ func directErrorCode(err error) string {
 }
 
 func registerDirectTools(server *mcp.Server, backend Backend) {
-	registerTool(server, &mcp.Tool{
+	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_create_direct",
 		Description: "Directly create a disabled user-defined firewall policy with read-back verification.",
 		InputSchema: createInputSchema(),
 		Annotations: directAnnotations(),
-	}, backend, func(ctx context.Context, raw []byte) (any, error) {
+	}, backend, toolDirectWrite, func(ctx context.Context, raw []byte) (any, error) {
 		var args struct {
 			SiteID jsontext.Value `json:"site_id"`
 			Rule   jsontext.Value `json:"rule"`
@@ -150,12 +150,12 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 		})
 	})
 
-	registerTool(server, &mcp.Tool{
+	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_update_direct",
 		Description: "Directly update an existing user-defined firewall policy with read-back verification.",
 		InputSchema: updateInputSchema(),
 		Annotations: directAnnotations(),
-	}, backend, func(ctx context.Context, raw []byte) (any, error) {
+	}, backend, toolDirectWrite, func(ctx context.Context, raw []byte) (any, error) {
 		var args struct {
 			SiteID   jsontext.Value `json:"site_id"`
 			PolicyID jsontext.Value `json:"policy_id"`
@@ -187,12 +187,12 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 		})
 	})
 
-	registerTool(server, &mcp.Tool{
+	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_delete_direct",
 		Description: "Directly delete an existing user-defined firewall policy with read-back verification.",
 		InputSchema: deleteInputSchema(),
 		Annotations: directAnnotations(),
-	}, backend, func(ctx context.Context, raw []byte) (any, error) {
+	}, backend, toolDirectWrite, func(ctx context.Context, raw []byte) (any, error) {
 		var args struct {
 			SiteID   jsontext.Value `json:"site_id"`
 			PolicyID jsontext.Value `json:"policy_id"`
@@ -219,12 +219,12 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 		})
 	})
 
-	registerTool(server, &mcp.Tool{
+	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_reorder_direct",
 		Description: "Directly reorder user-defined firewall policies within a zone pair with read-back verification.",
 		InputSchema: reorderInputSchema(),
 		Annotations: directAnnotations(),
-	}, backend, func(ctx context.Context, raw []byte) (any, error) {
+	}, backend, toolDirectWrite, func(ctx context.Context, raw []byte) (any, error) {
 		var args struct {
 			SiteID          jsontext.Value `json:"site_id"`
 			SourceZone      jsontext.Value `json:"source_zone"`
@@ -261,12 +261,12 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 		})
 	})
 
-	registerTool(server, &mcp.Tool{
+	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_list_create_direct",
 		Description: "Directly create a traffic matching list with read-back verification.",
 		InputSchema: listCreateInputSchema(),
 		Annotations: directAnnotations(),
-	}, backend, func(ctx context.Context, raw []byte) (any, error) {
+	}, backend, toolDirectWrite, func(ctx context.Context, raw []byte) (any, error) {
 		var args struct {
 			SiteID      jsontext.Value `json:"site_id"`
 			TrafficList jsontext.Value `json:"traffic_list"`
@@ -293,12 +293,12 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 		})
 	})
 
-	registerTool(server, &mcp.Tool{
+	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_list_update_direct",
 		Description: "Directly update a traffic matching list with read-back verification.",
 		InputSchema: listUpdateInputSchema(),
 		Annotations: directAnnotations(),
-	}, backend, func(ctx context.Context, raw []byte) (any, error) {
+	}, backend, toolDirectWrite, func(ctx context.Context, raw []byte) (any, error) {
 		var args struct {
 			SiteID      jsontext.Value `json:"site_id"`
 			ListID      jsontext.Value `json:"list_id"`
@@ -330,12 +330,12 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 		})
 	})
 
-	registerTool(server, &mcp.Tool{
+	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_list_delete_direct",
 		Description: "Directly delete an unreferenced traffic matching list with read-back verification.",
 		InputSchema: listDeleteInputSchema(),
 		Annotations: directAnnotations(),
-	}, backend, func(ctx context.Context, raw []byte) (any, error) {
+	}, backend, toolDirectWrite, func(ctx context.Context, raw []byte) (any, error) {
 		var args struct {
 			SiteID jsontext.Value `json:"site_id"`
 			ListID jsontext.Value `json:"list_id"`
