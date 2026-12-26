@@ -315,9 +315,13 @@ func (c *Client) Submit(ctx context.Context, proposal map[string]any) (SubmitRes
 	if err != nil {
 		if apiErr, ok := errors.AsType[*unifi.APIError](err); ok &&
 			(apiErr.Code == unifi.CodeBrokerUnavailable || apiErr.Code == unifi.CodeBrokerInvalid) {
+			detail := "broker approval request outcome is unknown after POST; check pending requests before retrying and do not retry blindly"
+			if apiErr.HTTPStatus > 0 {
+				detail = fmt.Sprintf("broker returned HTTP %d; approval request outcome is unknown after POST; check pending requests before retrying and do not retry blindly", apiErr.HTTPStatus)
+			}
 			return SubmitResult{}, &unifi.APIError{
 				Code:       apiErr.Code,
-				Detail:     "broker approval request outcome is unknown after POST; check pending requests before retrying and do not retry blindly",
+				Detail:     detail,
 				HTTPStatus: apiErr.HTTPStatus,
 			}
 		}
