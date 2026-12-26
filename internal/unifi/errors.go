@@ -3,8 +3,10 @@
 package unifi
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 )
 
 // Stable error codes across controller, broker, policy, executor, and MCP boundaries.
@@ -68,4 +70,32 @@ func CodeOf(err error) string {
 		return apiErr.Code
 	}
 	return ""
+}
+
+type writeTrackerKey struct{}
+
+// WriteTracker records whether a write tool call has started dispatching a mutation.
+type WriteTracker struct {
+	attempted atomic.Bool
+}
+
+// WithWriteTracker attaches a fresh WriteTracker to ctx and returns both.
+func WithWriteTracker(ctx context.Context) (context.Context, *WriteTracker) {
+	tracker := &WriteTracker{}
+	return context.WithValue(ctx, writeTrackerKey{}, tracker), tracker
+}
+
+// MarkWriteAttempted records that a mutation request is about to be dispatched.
+func MarkWriteAttempted(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if tracker, ok := ctx.Value(writeTrackerKey{}).(*WriteTracker); ok && tracker != nil {
+		tracker.attempted.Store(true)
+	}
+}
+
+// Attempted reports whether MarkWriteAttempted was called for this tool invocation.
+func (t *WriteTracker) Attempted() bool {
+	return t != nil && t.attempted.Load()
 }

@@ -522,6 +522,7 @@ func (c *Controller) recheckPolicy(ctx context.Context, p *policy.Proposal) erro
 
 // Send issues exactly one controller write request for p without retries or replays.
 func (c *Controller) Send(ctx context.Context, p *policy.Proposal) (map[string]any, error) {
+	unifi.MarkWriteAttempted(ctx)
 	if p.IsReorder() {
 		return c.api.Request(
 			ctx,
