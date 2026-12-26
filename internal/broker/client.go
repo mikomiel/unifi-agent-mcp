@@ -310,25 +310,43 @@ func (c *Client) Submit(ctx context.Context, proposal map[string]any) (SubmitRes
 	if len(canonical) > MaxProposalBytes {
 		return SubmitResult{}, unifi.NewError(unifi.CodeInputInvalid, "the proposal exceeds the broker's 32 KiB limit")
 	}
+	unifi.MarkWriteAttempted(ctx)
 	resp, err := c.call(ctx, http.MethodPost, Prefix, nil, proposal, false)
 	if err != nil {
+		if apiErr, ok := errors.AsType[*unifi.APIError](err); ok &&
+			(apiErr.Code == unifi.CodeBrokerUnavailable || apiErr.Code == unifi.CodeBrokerInvalid) {
+			return SubmitResult{}, &unifi.APIError{
+				Code:       apiErr.Code,
+				Detail:     "broker approval request outcome is unknown after POST; check pending requests before retrying and do not retry blindly",
+				HTTPStatus: apiErr.HTTPStatus,
+			}
+		}
 		return SubmitResult{}, err
 	}
 	rawID, okID := resp["request_id"].(string)
 	rawApproval, okApp := resp["approval_url"].(string)
 	if !okID || !okApp {
-		return SubmitResult{}, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request reference")
+		return SubmitResult{}, unifi.NewError(
+			unifi.CodeBrokerInvalid,
+			"broker returned an invalid request reference; approval request outcome is unknown — check pending requests before retrying and do not retry blindly",
+		)
 	}
 	reqID, err := policy.ParseUUID(rawID)
 	if err != nil {
-		return SubmitResult{}, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request reference")
+		return SubmitResult{}, unifi.NewError(
+			unifi.CodeBrokerInvalid,
+			"broker returned an invalid request reference; approval request outcome is unknown — check pending requests before retrying and do not retry blindly",
+		)
 	}
 	approval, err := url.Parse(rawApproval)
 	if err != nil || resp["status"] != "pending" ||
 		approval.Scheme != "https" || approval.Hostname() == "" || approval.User != nil ||
 		approval.Path != Prefix+"/"+reqID+"/approval" ||
 		approval.RawQuery != "" || approval.ForceQuery || approval.Fragment != "" {
-		return SubmitResult{}, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid approval reference")
+		return SubmitResult{}, unifi.NewError(
+			unifi.CodeBrokerInvalid,
+			"broker returned an invalid approval reference; approval request outcome is unknown — check pending requests before retrying and do not retry blindly",
+		)
 	}
 	return SubmitResult{
 		RequestID:   reqID,
