@@ -64,6 +64,20 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Detail)
 }
 
+// WorkerPanicError reports a recovered panic from a concurrent worker goroutine.
+type WorkerPanicError struct {
+	Cause any
+	Stack []byte
+}
+
+func (e *WorkerPanicError) Error() string {
+	return fmt.Sprintf("%s: internal tool error", CodeUpstreamUnavailable)
+}
+
+func (e *WorkerPanicError) Unwrap() error {
+	return NewError(CodeUpstreamUnavailable, "internal tool error")
+}
+
 // CodeOf returns the stable UNIFI_* code if err wraps an *APIError, or "".
 func CodeOf(err error) string {
 	if apiErr, ok := errors.AsType[*APIError](err); ok {

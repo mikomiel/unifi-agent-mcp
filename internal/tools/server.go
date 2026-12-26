@@ -159,6 +159,14 @@ func addTool(server *mcp.Server, def *mcp.Tool, backend Backend, kind toolKind, 
 
 		val, callErr := handler(ctx, raw)
 		if callErr != nil {
+			if panicErr, ok := errors.AsType[*unifi.WorkerPanicError](callErr); ok {
+				log.Error("tool worker panic",
+					"tool", def.Name,
+					"cause", fmt.Sprint(panicErr.Cause),
+					"stack", string(panicErr.Stack),
+				)
+				return errorResult(unifi.CodeUpstreamUnavailable + ": internal tool error"), nil
+			}
 			return errorResult(formatToolError(callErr)), nil
 		}
 

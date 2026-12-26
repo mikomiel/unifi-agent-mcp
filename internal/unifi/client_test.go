@@ -422,3 +422,38 @@ func TestFetchConcurrentOrderDegradeAndCancel(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestFetchConcurrentRecoversWorkerPanicAndCancelsSiblings(t *testing.T) {
+	started := make(chan struct{})
+	siblingCanceled := make(chan struct{}, 1)
+	ids := []string{"boom", "sibling", "queued-1", "queued-2"}
+	_, _, err := unifi.FetchConcurrent(t.Context(), ids, 2, func(ctx context.Context, id string) (string, error) {
+		switch id {
+		case "boom":
+			<-started
+			panic("synthetic-worker-boom")
+		case "sibling":
+			close(started)
+			<-ctx.Done()
+			siblingCanceled <- struct{}{}
+			return "", ctx.Err()
+		default:
+			return "val-" + id, nil
+		}
+	})
+	panicErr, ok := errors.AsType[*unifi.WorkerPanicError](err)
+	if !ok {
+		t.Fatalf("err = %T(%v), want *unifi.WorkerPanicError", err, err)
+	}
+	if unifi.CodeOf(err) != unifi.CodeUpstreamUnavailable {
+		t.Fatalf("CodeOf(err) = %q, want %q", unifi.CodeOf(err), unifi.CodeUpstreamUnavailable)
+	}
+	if panicErr.Cause != "synthetic-worker-boom" || len(panicErr.Stack) == 0 {
+		t.Fatalf("unexpected WorkerPanicError: cause=%v stackLen=%d", panicErr.Cause, len(panicErr.Stack))
+	}
+	select {
+	case <-siblingCanceled:
+	default:
+		t.Fatal("sibling worker was not canceled after panic")
+	}
+}
