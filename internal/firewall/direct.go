@@ -31,6 +31,35 @@ func ExecuteDirect(ctx context.Context, ctrl *Controller, p *policy.Proposal, st
 		Unscoped: ctrl.Unscoped(),
 		TargetID: targetID,
 	}
+	observed := targetID
+	var (
+		writeSent bool
+		emitted   bool
+	)
+	defer func() {
+		if cause := recover(); cause != nil {
+			if !emitted {
+				panicOut := DirectOutcome{
+					Unscoped: ctrl.Unscoped(),
+					TargetID: targetID,
+				}
+				if writeSent {
+					panicOut.State = "uncertain"
+					panicOut.Code = unifi.CodeReadbackUnverified
+					if p.IsPolicy() && observed != "" {
+						panicOut.ObservedPolicyID = observed
+					} else if p.IsTrafficList() && observed != "" {
+						panicOut.ObservedListID = observed
+					}
+				} else {
+					panicOut.State = "refused"
+					panicOut.Code = unifi.CodeUpstreamUnavailable
+				}
+				emitDirectOutcome(stderr, now(), p, panicOut)
+			}
+			panic(cause)
+		}
+	}()
 	if err := ctrl.Recheck(ctx, p); err != nil {
 		code := unifi.CodeOf(err)
 		if code == "" {
@@ -38,11 +67,12 @@ func ExecuteDirect(ctx context.Context, ctrl *Controller, p *policy.Proposal, st
 		}
 		out.State = "refused"
 		out.Code = code
+		emitted = true
 		emitDirectOutcome(stderr, now(), p, out)
 		return out
 	}
 
-	observed := targetID
+	writeSent = true
 	resp, err := ctrl.Send(ctx, p)
 	if err == nil && (p.Operation == policy.OpCreate || p.Operation == policy.OpTrafficListCreate) {
 		if rawID, ok := resp["id"].(string); ok {
@@ -65,6 +95,7 @@ func ExecuteDirect(ctx context.Context, ctrl *Controller, p *policy.Proposal, st
 	} else if p.IsTrafficList() && observed != "" {
 		out.ObservedListID = observed
 	}
+	emitted = true
 	emitDirectOutcome(stderr, now(), p, out)
 	return out
 }

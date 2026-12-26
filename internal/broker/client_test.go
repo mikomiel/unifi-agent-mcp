@@ -401,6 +401,7 @@ func TestSubmitUnknownOutcomeAfterDispatch(t *testing.T) {
 		handler     func(w http.ResponseWriter, r *http.Request)
 		wantCode    string
 		wantUnknown bool
+		wantSubstr  string
 	}{
 		{
 			name: "closed connection after POST",
@@ -464,6 +465,15 @@ func TestSubmitUnknownOutcomeAfterDispatch(t *testing.T) {
 			},
 			wantCode:    unifi.CodeBrokerInvalid,
 			wantUnknown: true,
+		},
+		{
+			name: "HTTP 503 after POST",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+			wantCode:    unifi.CodeBrokerUnavailable,
+			wantUnknown: true,
+			wantSubstr:  "HTTP 503",
 		},
 		{
 			name: "HTTP 400 refused",
@@ -533,6 +543,9 @@ func TestSubmitUnknownOutcomeAfterDispatch(t *testing.T) {
 			}
 			if !tc.wantUnknown && hasUnknown {
 				t.Fatalf("err = %q must not report unknown outcome for %s", err.Error(), tc.name)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("err = %q, want substring %q", err.Error(), tc.wantSubstr)
 			}
 		})
 	}
