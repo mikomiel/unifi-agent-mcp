@@ -5,17 +5,15 @@ description: Inspect UniFi Network sites, clients, devices, traffic matching lis
 
 # UniFi Network Operations Skill
 
-Operate UniFi Network through `unifi-agent-mcp` with read-first diagnostics, least privilege, and sequential, verifiable firewall changes.
-
-> **Shipped vs Planned:** Tools marked *(planned Go v1)* are tracked for the upcoming Go v1 release (`#46` / `#47` / `#48`) and are **not** available in Python `v0.5.1`. If a planned tool is absent from the session tool list, fall back to the listed v0.5.1 tool.
+Operate UniFi Network through `unifi-agent-mcp` (Go v1) with read-first diagnostics, least privilege, and sequential, verifiable firewall changes.
 
 ## Security Modes (Know Which Mode You Are In)
 
 | Mode | Write Capability | What You Should Do |
 | --- | --- | --- |
-| **Mode 1: Read-Only** (default, v0.5.1) | None (only inspection tools visible) | Diagnose and present recommended changes as exact proposals for the operator to apply manually. |
-| **Mode 2: Passkey 2FA via `privilege-broker`** (recommended, v0.5.1) | Typed `*_request` tools → operator passkey approval → `unifi-firewall-executor` | Submit scoped proposals, hand the operator a clear summary + `approval_url`, and track status via `unifi_firewall_request_status`. |
-| **Mode 3: Unsafe Direct / YOLO** *(planned Go v1, `#47`)* | Direct writes (double opt-in, not recommended) | Treat every mutation as high risk; still follow inspect → create disabled → reorder → enable, and verify post-write read-back. |
+| **Mode 1: Read-Only** (default) | None — 9 curated inspection tools (`unifi_config_map`, `unifi_active_clients`, `unifi_firewall_policies`, `unifi_trace_endpoint`, `unifi_traffic_matching_lists`, `unifi_device_health`, `unifi_wan_vpn_status`, `unifi_wifi_and_dns`, `unifi_audit_firewall`) | Diagnose and present recommended changes as exact proposals for the operator to apply manually. |
+| **Mode 2: Passkey 2FA via `privilege-broker`** (recommended) | 9 broker-backed tools (`unifi_firewall_{create,update,delete,reorder}_request`, `unifi_traffic_list_{create,update,delete}_request`, `unifi_firewall_request_status`, `unifi_firewall_list_requests`) → operator passkey approval → `unifi-firewall-executor` | Submit scoped proposals, hand the operator a clear summary + `approval_url`, and track status via `unifi_firewall_request_status`. Note: `unifi_firewall_list_requests` fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0`. |
+| **Mode 3: Unsafe Direct** (opt-in, not recommended for production/homelab) | Direct writes via `--unsafe-direct-writes` + `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK` (optional `--unsafe-direct-unscoped`) exposing 7 `*_direct` tools (`unifi_firewall_{create,update,delete,reorder}_direct`, `unifi_traffic_list_{create,update,delete}_direct`) with structured `unifi.direct.outcome` audit logging | Treat every mutation as high risk; still follow inspect → create disabled → reorder → enable, and verify post-write read-back. |
 
 **Hard-blocked in every mode:** `SYSTEM_DEFINED` rules, default-index (`2147483647`) rules, VLAN/network deletion, firewall zone deletion, device unadoption, and Wi-Fi passphrase/PSK disclosure.
 
@@ -29,28 +27,29 @@ Start read-only. Never propose a change before checking live state and checking 
    - If policy order matters, call `unifi_firewall_policies(source_zone_id=..., destination_zone_id=...)` to inspect `site.ordering`.
 2. **Site topology, VLANs, switch ports, or AP/gateway uplinks:**
    - Call `unifi_config_map()`.
-   - For deep load/PoE/temp/link-flap telemetry: call `unifi_device_health` *(planned Go v1)*; on v0.5.1, inspect `devices[].state` and `devices[].ports[]` from `unifi_config_map()`.
+   - For device health and PoE port telemetry, call `unifi_device_health(site_id=..., state=...)`, which returns uptime (`uptime_seconds`), CPU/memory utilization (`cpu_utilization_pct`, `memory_utilization_pct`), load averages (`load_average_1m`, `load_average_5m`, `load_average_15m`), heartbeat (`last_heartbeat_at`), uplink tx/rx rates (`uplink_tx_rate_bps`, `uplink_rx_rate_bps`), and PoE port state (`poe_enabled`, `poe_state`, `poe_power_watts`).
 3. **Active client discovery / IP or subnet lookup:**
    - Call `unifi_active_clients(query=..., network_id=..., offset=0, limit=100)`.
    - Remember `limit` must be `1`–`200`; check `truncated` before assuming results are complete.
 4. **Firewall rules & rule-evaluation order:**
    - Call `unifi_firewall_policies(enabled=..., source_zone_id=..., destination_zone_id=...)`.
    - Always pass **both** `source_zone_id` and `destination_zone_id` when evaluating precedence so `site.ordering` (`beforeSystemDefined` / `afterSystemDefined`) is returned.
-   - For rule-hygiene audits (shadowed/over-broad rules, flow-reporting gaps): call `unifi_audit_firewall` *(planned Go v1)*; on v0.5.1, review sorted `policies` and `report_flow_enabled`.
+   - For static rule-hygiene audits, call `unifi_audit_firewall(site_id=...)`, which emits 7 finding codes:
+     - `high`: `BROAD_ALLOW_RULE`, `DANGLING_TRAFFIC_LIST_REF`
+     - `warning`: `ALLOW_WITHOUT_LOGGING`, `DUPLICATE_POLICY_NAME`
+     - `info`: `DISABLED_POLICY`, `UNSUPPORTED_WRITE_PROFILE`, `UNREFERENCED_TRAFFIC_LIST`
 5. **Traffic matching lists (port/IP groups shared across rules):**
-   - Call `unifi_traffic_matching_lists` *(planned Go v1)*; on v0.5.1, read `site.traffic_matching_lists` from `unifi_firewall_policies()`.
+   - Call `unifi_traffic_matching_lists(site_id=..., list_type=..., include_references=...)` for direct list inspection and reverse policy reference counts (`referencing_policies`, `reference_count`).
    - Watch for `truncated: true` on lists with `> 200` items.
 6. **Wi-Fi / SSID-to-VLAN / DNS issues:**
-   - Call `unifi_wifi_and_dns` *(planned Go v1)* (secret-free: no PSKs or RADIUS secrets).
-   - On v0.5.1, check `networks` and `devices` via `unifi_config_map()` and note any Wi-Fi/DNS data unavailable via v0.5.1 APIs.
+   - Call `unifi_wifi_and_dns(site_id=...)` (secret-free: no PSKs or RADIUS secrets; returns Wi-Fi broadcasts, DNS policies, and RADIUS profile metadata).
 7. **WAN failover or VPN tunnel issues:**
-   - Call `unifi_wan_vpn_status` *(planned Go v1)* (secret-free).
-   - On v0.5.1, inspect gateway devices via `unifi_config_map()` and VPN-referencing rules via `unifi_firewall_policies()`.
+   - Call `unifi_wan_vpn_status(site_id=...)` (secret-free; returns WANs, VPN servers, and site-to-site VPN tunnels).
 8. **Switch ACLs:**
-   - Check switch ACL references in `unifi_trace_endpoint` / `unifi_audit_firewall` *(planned Go v1)*. On v0.5.1, note switch ACL endpoints are outside the shipped toolset and ask the operator to verify ACLs in the UniFi Web UI.
+   - Check `site.totals.acl_rules` from `unifi_audit_firewall()`. Per-rule switch ACL inspection and edits are outside the shipped toolset; ask the operator to verify individual ACL rules in the UniFi Web UI.
 9. **Checking pending/completed approval requests:**
    - Call `unifi_firewall_request_status(request_id)` for a known UUID.
-   - For listing in-flight requests across the queue, use `unifi_firewall_list_requests` *(planned Go v1; returns `UNIFI_BROKER_UNSUPPORTED` on older brokers)*.
+   - For listing in-flight requests across the queue, use `unifi_firewall_list_requests` (fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0`).
 
 If `partial: true` or `truncated: true` is returned, **state explicitly** which `unavailable_relations` or bounds limited your conclusion.
 
@@ -59,16 +58,16 @@ If `partial: true` or `truncated: true` is returned, **state explicitly** which 
 Always follow this four-step sequence for a new rule:
 
 1. **Inspect** — Call `unifi_config_map()` and `unifi_firewall_policies(source_zone_id=..., destination_zone_id=...)` to verify exact zone UUIDs, existing rules, `site.ordering`, and any traffic matching list UUIDs.
-2. **Create disabled** — Call `unifi_firewall_create_request`. Created rules **always start with `enabled: false`**. Wait for operator approval and verify `succeeded` / `UNIFI_VERIFIED` with `observed_policy_id`.
-3. **Reorder** — If position matters, re-read `site.ordering` (now including the new UUID), then call `unifi_firewall_reorder_request` with the **complete** permutation of `beforeSystemDefined` and `afterSystemDefined`. Do not move any protected policy. Wait for `succeeded` / `UNIFI_VERIFIED`.
-4. **Enable** — Call `unifi_firewall_update_request` setting `{"enabled": true}` on the verified `observed_policy_id`. Wait for `succeeded` / `UNIFI_VERIFIED`.
+2. **Create disabled** — Call `unifi_firewall_create_request` (or `unifi_firewall_create_direct` in Mode 3). Created rules **always start with `enabled: false`**. Wait for operator approval (Mode 2) and verify `succeeded` / `UNIFI_VERIFIED` with `observed_policy_id`.
+3. **Reorder** — If position matters, re-read `site.ordering` (now including the new UUID), then call `unifi_firewall_reorder_request` (or `unifi_firewall_reorder_direct` in Mode 3) with the **complete** permutation of `beforeSystemDefined` and `afterSystemDefined`. Do not move any protected policy. Wait for `succeeded` / `UNIFI_VERIFIED`.
+4. **Enable** — Call `unifi_firewall_update_request` (or `unifi_firewall_update_direct` in Mode 3) setting `{"enabled": true}` on the verified `observed_policy_id`. Wait for `succeeded` / `UNIFI_VERIFIED`.
 
 ### Key Controller Gotchas to Respect
 
 - **`reportFlowEnabled`:** UniFi defaults omitted or cleared `reportFlowEnabled` to `true`. Set `"reportFlowEnabled": false` explicitly when disabling flow reporting.
 - **No-op edits & type changes:** Edits and list updates must actually change canonical state. Traffic matching list `type` (`PORTS`, `IPV4_ADDRESSES`, `IPV6_ADDRESSES`) cannot change, and `IPV6_ADDRESSES` does not accept `IP_ADDRESS_RANGE`.
 - **32 KiB proposal bound:** Large traffic matching list updates carry both `before` and `after` in canonical JSON; keep proposals under `32,768` bytes.
-- **Closed selector subset (v0.5.1):** Do not try to edit rules holding domain, region, application, site-to-site VPN tunnel, IPv6 IID, or ICMP type filters (refused with `UNIFI_RULE_UNSUPPORTED` in v0.5.1).
+- **Extended v10.6+/v11.1+ selectors (Go v1):** Policy validation supports `IPV6_IID`, `REGION`, `SITE_TO_SITE_VPN_TUNNEL`, `APPLICATION`, `APPLICATION_CATEGORY`, `DOMAIN`, ICMP/ICMPv6 `typenameFilter`, and nullable `timeFilter` on schedules. Check `UNSUPPORTED_WRITE_PROFILE` findings from `unifi_audit_firewall()` when interoperating with older legacy write profiles.
 
 ## Sequential Zone-Pair Discipline
 
@@ -99,10 +98,10 @@ The UniFi Integration API has no `ETag` or conditional write. Every policy propo
 - `UNIFI_SCAN_INCOMPLETE`: Nothing was written; a policy page failed, drifted, or exceeded `2,000` rules during the site-wide reference scan. Pause concurrent edits and retry after the controller stabilizes.
 - `UNIFI_TRAFFIC_LIST_REFERENCED`: Nothing was written; a rule still references the list (cannot delete while referenced, and cannot update while used by a `SYSTEM_DEFINED`, sentinel-index `2147483647`, protected, or out-of-scope policy without a matching `traffic_list_exceptions` entry).
 
-### On Rate Limits (`UNIFI_RATE_LIMITED` / Broker HTTP `429`)
+### On Rate Limits (`UNIFI_RATE_LIMITED` / `UNIFI_BROKER_RATE_LIMITED`)
 
 - Back off immediately; avoid repeated `unifi_trace_endpoint` calls.
-- In v0.5.1, broker HTTP `429` surfaces as `UNIFI_BROKER_UNAVAILABLE` (planned `UNIFI_BROKER_RATE_LIMITED` in Go v1). Check for pending requests waiting on approval (max `10` undecided requests per requester identity).
+- Broker HTTP `429` surfaces as `UNIFI_BROKER_RATE_LIMITED` (with no response-body leakage). Check for pending requests waiting on approval (max `10` undecided requests per requester identity).
 
 ## Presenting Passkey Approval Links to Operators
 
