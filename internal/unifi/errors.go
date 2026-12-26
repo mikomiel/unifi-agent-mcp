@@ -14,6 +14,7 @@ const (
 	CodeAPINotConfigured      = "UNIFI_API_NOT_CONFIGURED"
 	CodeAPIUnsupported        = "UNIFI_API_UNSUPPORTED"
 	CodeAuthFailed            = "UNIFI_AUTH_FAILED"
+	CodeBatchPartialUncertain = "UNIFI_BATCH_PARTIAL_UNCERTAIN"
 	CodeBrokerConfig          = "UNIFI_BROKER_CONFIG"
 	CodeBrokerInvalid         = "UNIFI_BROKER_INVALID"
 	CodeBrokerRateLimited     = "UNIFI_BROKER_RATE_LIMITED"

@@ -1,0 +1,244 @@
+package broker_test
+
+import (
+	json "encoding/json/v2"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mikomiel/unifi-agent-mcp/internal/broker"
+	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
+	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
+)
+
+const (
+	batchTestPol1 = "a4000000-0000-4000-8000-000000000001"
+	batchTestPol2 = "a4000000-0000-4000-8000-000000000002"
+)
+
+func TestBrokerCapabilitiesAndSubmit405Unsupported(t *testing.T) {
+	if broker.ExecutorCapabilities != "policy,reorder,traffic_list,policy_batch" {
+		t.Fatalf("ExecutorCapabilities = %q", broker.ExecutorCapabilities)
+	}
+	f := newMTLSFixture(t)
+	srv := newMTLSServer(t, f, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == broker.Prefix {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	client, err := broker.NewClient(broker.Config{
+		BaseURL:    srv.URL,
+		ClientCert: f.clientCert,
+		RootCAs:    f.caPool,
+		Timeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+
+	_, err = client.Submit(t.Context(), map[string]any{"operation": "policy_batch"})
+	if unifi.CodeOf(err) != unifi.CodeBrokerUnsupported {
+		t.Fatalf("Submit HTTP 405 err = %v, want %s", err, unifi.CodeBrokerUnsupported)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "unknown") {
+		t.Fatalf("Submit HTTP 405 must not report ambiguous unknown outcome: %v", err)
+	}
+}
+
+func TestBrokerBatchResultStatusListAndMarshal(t *testing.T) {
+	f := newMTLSFixture(t)
+	srv := newMTLSServer(t, f, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == broker.Prefix+"/"+testReqID:
+			_, _ = w.Write([]byte(`{
+				"request_id":"` + testReqID + `",
+				"status":"approved",
+				"execution_state":"uncertain",
+				"result":{
+					"state":"uncertain",
+					"code":"UNIFI_BATCH_PARTIAL_UNCERTAIN",
+					"batch":{
+						"created_policy_ids":[{"step_index":0,"client_ref":"ref:web","policy_id":"` + batchTestPol1 + `"}],
+						"updated_policy_ids":[],
+						"deleted_policy_ids":[],
+						"reorder_status":"not_attempted",
+						"steps_total":2,
+						"steps_attempted":2,
+						"steps_verified":1,
+						"failed_step_index":1,
+						"steps":[
+							{"index":0,"op":"create","client_ref":"ref:web","policy_id":"` + batchTestPol1 + `","status":"verified"},
+							{"index":1,"op":"update","policy_id":"` + batchTestPol2 + `","status":"uncertain"}
+						]
+					}
+				}
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == broker.Prefix:
+			// Compact summary omits steps.
+			_, _ = w.Write([]byte(`{"requests":[{
+				"request_id":"` + testReqID + `",
+				"operation":"policy_batch",
+				"status":"approved",
+				"execution_state":"succeeded",
+				"created_at":"2026-12-26T12:00:00Z",
+				"expires_at":"2026-12-26T12:05:00Z",
+				"result":{
+					"state":"succeeded",
+					"code":"UNIFI_VERIFIED",
+					"batch":{
+						"created_policy_ids":[{"step_index":0,"client_ref":null,"policy_id":"` + batchTestPol1 + `"}],
+						"updated_policy_ids":[],
+						"deleted_policy_ids":[],
+						"reorder_status":"none",
+						"steps_total":1,
+						"steps_attempted":1,
+						"steps_verified":1,
+						"failed_step_index":null
+					}
+				}
+			}]}`))
+		}
+	}))
+	client, err := broker.NewClient(broker.Config{
+		BaseURL:    srv.URL,
+		ClientCert: f.clientCert,
+		RootCAs:    f.caPool,
+		Timeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+
+	st, err := client.Status(t.Context(), testReqID)
+	if err != nil {
+		t.Fatalf("Status failed: %v", err)
+	}
+	if st.Result == nil || st.Result.Batch == nil || len(st.Result.Batch.Steps) != 2 {
+		t.Fatalf("unexpected batch status: %+v", st.Result)
+	}
+	encoded, err := json.Marshal(st.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "observed_policy_id") || strings.Contains(string(encoded), "observed_list_id") {
+		t.Fatalf("batch Result JSON must omit observed_*_id: %s", encoded)
+	}
+
+	// Single-op JSON remains unchanged with explicit observed_*_id keys.
+	singleState, singleCode := "succeeded", "UNIFI_VERIFIED"
+	singleEncoded, err := json.Marshal(&broker.RequestResult{State: &singleState, Code: &singleCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(singleEncoded), `"observed_policy_id":null`) || !strings.Contains(string(singleEncoded), `"observed_list_id":null`) {
+		t.Fatalf("single-op Result JSON changed: %s", singleEncoded)
+	}
+
+	list, err := client.ListRequests(t.Context(), "", 10)
+	if err != nil {
+		t.Fatalf("ListRequests with omitted steps failed: %v", err)
+	}
+	if len(list) != 1 || list[0].Result == nil || list[0].Result.Batch == nil || len(list[0].Result.Batch.Steps) != 0 {
+		t.Fatalf("unexpected compact summary: %+v", list)
+	}
+}
+
+func TestParseRequestResultRejections(t *testing.T) {
+	const marker = "MARKER_RESULT_SECRET"
+	validBatch := func() map[string]any {
+		return map[string]any{
+			"created_policy_ids": []any{map[string]any{"step_index": int64(0), "client_ref": "ref:a", "policy_id": batchTestPol1}},
+			"updated_policy_ids": []any{},
+			"deleted_policy_ids": []any{},
+			"reorder_status":     "none",
+			"steps_total":        int64(1),
+			"steps_attempted":    int64(1),
+			"steps_verified":     int64(1),
+			"failed_step_index":  nil,
+			"steps": []any{
+				map[string]any{"index": int64(0), "op": "create", "client_ref": "ref:a", "policy_id": batchTestPol1, "status": "verified"},
+			},
+		}
+	}
+	tests := []struct {
+		name              string
+		raw               map[string]any
+		allowOmittedSteps bool
+	}{
+		{"conflicting observed_policy_id", map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "observed_policy_id": batchTestPol1, "batch": validBatch()}, false},
+		{"conflicting observed_list_id", map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "observed_list_id": batchTestPol1, "batch": validBatch()}, false},
+		{"omitted steps when disallowed", func() map[string]any {
+			b := validBatch()
+			delete(b, "steps")
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"invalid reorder_status with marker", func() map[string]any {
+			b := validBatch()
+			b["reorder_status"] = marker
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"steps_total > 20", func() map[string]any {
+			b := validBatch()
+			b["steps_total"] = int64(21)
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), true},
+		{"created id references unverified step", func() map[string]any {
+			b := validBatch()
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "create", "client_ref": "ref:a", "policy_id": nil, "status": "uncertain"},
+			}
+			return map[string]any{"state": "uncertain", "code": "UNIFI_READBACK_UNVERIFIED", "batch": b}
+		}(), false},
+		{"non-create step carries client_ref", func() map[string]any {
+			b := validBatch()
+			b["created_policy_ids"] = []any{}
+			b["steps"] = []any{
+				map[string]any{"index": int64(0), "op": "update", "client_ref": "ref:a", "policy_id": batchTestPol1, "status": "verified"},
+			}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+		{"invalid uuid with marker", func() map[string]any {
+			b := validBatch()
+			b["updated_policy_ids"] = []any{marker}
+			return map[string]any{"state": "succeeded", "code": "UNIFI_VERIFIED", "batch": b}
+		}(), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := broker.ParseRequestResult(tc.raw, tc.allowOmittedSteps)
+			if err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+			if unifi.CodeOf(err) != unifi.CodeBrokerInvalid {
+				t.Fatalf("code = %q, want %s", unifi.CodeOf(err), unifi.CodeBrokerInvalid)
+			}
+			if strings.Contains(err.Error(), marker) {
+				t.Fatalf("error %q leaked marker %q", err.Error(), marker)
+			}
+		})
+	}
+}
+
+func FuzzParseBatchResult(f *testing.F) {
+	const marker = "FUZZ_RESULT_MARKER_4321"
+	f.Add([]byte(`{"state":"succeeded","code":"UNIFI_VERIFIED","batch":{"created_policy_ids":[],"updated_policy_ids":[],"deleted_policy_ids":[],"reorder_status":"skipped_already_matched","steps_total":1,"steps_attempted":1,"steps_verified":1,"failed_step_index":null,"steps":[{"index":0,"op":"update","policy_id":"` + batchTestPol1 + `","status":"verified"}]}}`))
+	f.Add([]byte(`{"state":"uncertain","code":"` + marker + `","batch":{"reorder_status":"` + marker + `"}}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		obj, err := policy.DecodeStrictObject(data)
+		if err != nil {
+			if strings.Contains(err.Error(), marker) {
+				t.Fatalf("DecodeStrictObject leaked marker: %q", err.Error())
+			}
+			return
+		}
+		_, err = broker.ParseRequestResult(obj, true)
+		if err != nil && strings.Contains(err.Error(), marker) {
+			t.Fatalf("ParseRequestResult leaked marker: %q", err.Error())
+		}
+	})
+}

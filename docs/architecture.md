@@ -23,8 +23,8 @@ Every mode targets the official UniFi Network Integration API over HTTPS (system
 | Mode | Tools | Recommended Use | Controller Credential in MCP | Write Path | Write Approval |
 | --- | --- | --- | --- | --- | --- |
 | **Mode 1: Read-Only** (default) | 9 diagnostic | Safe default for inspection and diagnostics | Viewer API key (`UNIFI_NETWORK_API_KEY*`) | None (no write tools registered) | N/A |
-| **Mode 2: Passkey 2FA via `privilege-broker`** | 18 (9 diagnostic + 9 approval/status/list) | Production / homelab firewall & list changes | Viewer API key only; Site Admin write key isolated in `unifi-firewall-executor` | Separate `unifi-firewall-executor` verifies Ed25519 grant | Operator WebAuthn passkey ceremony bound to canonical proposal SHA-256 |
-| **Mode 3: Opt-In Unsafe Direct** | 16 (9 diagnostic + 7 `*_direct`) | Disposable labs or explicit single-operator risk acceptance (**not recommended**) | Site Admin write key directly in MCP process | Direct from MCP process to controller (`ExecuteDirect`) | None (double opt-in + hard blocks + `unifi.direct.outcome` audit log) |
+| **Mode 2: Passkey 2FA via `privilege-broker`** | 19 (9 diagnostic + 10 approval/status/list) | Production / homelab firewall & list changes | Viewer API key only; Site Admin write key isolated in `unifi-firewall-executor` | Separate `unifi-firewall-executor` verifies Ed25519 grant | Operator WebAuthn passkey ceremony bound to canonical proposal SHA-256 |
+| **Mode 3: Opt-In Unsafe Direct** | 17 (9 diagnostic + 8 `*_direct`) | Disposable labs or explicit single-operator risk acceptance (**not recommended**) | Site Admin write key directly in MCP process | Direct from MCP process to controller (`ExecuteDirect` / `ExecuteBatchDirect`) | None (double opt-in + hard blocks + `unifi.direct.outcome` audit log) |
 
 ### Mode 1: Read-Only (Default)
 
@@ -37,14 +37,14 @@ When `UNIFI_FIREWALL_SCOPE_FILE` is unset and `--unsafe-direct-writes` is not pa
 
 ### Mode 2: Passkey 2FA via `privilege-broker` (Recommended for Writes)
 
-Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes all 18 tools (9 read-only diagnostic + 9 approval proposal/status/list tools incl. `unifi_firewall_list_requests`), backed by [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.4.0` or later. Two distinct OS accounts hold non-overlapping credentials:
+Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes all 19 tools (9 read-only diagnostic + 10 approval proposal/status/list tools incl. `unifi_firewall_batch_request` and `unifi_firewall_list_requests`), backed by [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.4.0` or later (`policy_batch` requires a paired release supporting the `policy_batch` capability). Two distinct OS accounts hold non-overlapping credentials:
 
 - **`unifi-firewall-mcp`** (requester process):
   - Holds only the read-only **Viewer** API key (`UNIFI_NETWORK_API_KEY` or `UNIFI_NETWORK_API_KEY_FILE`) and its requester mTLS client cert/key.
   - Cannot read the write key, executor mTLS key, or sign grants.
   - Validates requests against `scope.json` and builds canonical previews, then submits proposals to the broker. Never writes to the controller.
   - Serves either:
-    - **Bearer-token loopback mode (default):** binds strictly to loopback (`127.0.0.1`, `::1`, or `localhost`) over an HTTP transport (`streamable-http`, `http`, or `sse`), enforcing distinct >= 32-character `UNIFI_MCP_READ_TOKEN*` (9 diagnostic tools) and `UNIFI_MCP_REQUEST_TOKEN*` (all 18 tools) via constant-time SHA-256 comparison.
+    - **Bearer-token loopback mode (default):** binds strictly to loopback (`127.0.0.1`, `::1`, or `localhost`) over an HTTP transport (`streamable-http`, `http`, or `sse`), enforcing distinct >= 32-character `UNIFI_MCP_READ_TOKEN*` (9 diagnostic tools) and `UNIFI_MCP_REQUEST_TOKEN*` (all 19 tools) via constant-time SHA-256 comparison.
     - **Isolated approval-endpoint mode (`UNIFI_MCP_ISOLATED_APPROVAL=1`):** omits MCP bearer tokens and refuses startup if any `UNIFI_MCP_*_TOKEN*` variable is set or if binding non-loopback without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. Network admission (for example, `nftables` allowlisting `198.51.100.10` / `198.51.100.20`) must restrict the port to authorized requesters.
 - **`privilege-broker` (`0.4.0+`)** (approval & grant authority):
   - Enforces independent requester/executor mTLS identities, `executor_sources` IP allowlists, and its mirrored `UNIFI_BROKER_POLICY_FILE` (`targets`, `allow_reorder`, `traffic_list_sites`).
@@ -58,7 +58,7 @@ Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes a
 
 ### Mode 3: Opt-In Unsafe Direct (Shipped, Not Recommended)
 
-Mode 3 supports autonomous direct writes without per-change passkey approval and exposes 16 tools (9 diagnostic + 7 `*_direct` mutation tools):
+Mode 3 supports autonomous direct writes without per-change passkey approval and exposes 17 tools (9 diagnostic + 8 `*_direct` mutation tools, including `unifi_firewall_batch_direct`):
 
 - **Double opt-in required:** both CLI flag `--unsafe-direct-writes` **and** environment variable `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`. Missing either half, setting the wrong value, combining Mode 3 with `UNIFI_BROKER_URL` or `UNIFI_MCP_ISOLATED_APPROVAL=1`, or setting any `UNIFI_MCP_*_TOKEN*` fails closed with exit code `2`.
 - **Fail-closed transport / auth surface:** `stdio` or loopback HTTP by default; refuses non-loopback HTTP unless `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` is explicitly set.
@@ -69,7 +69,7 @@ Mode 3 supports autonomous direct writes without per-change passkey approval and
 - **Audit trail:** unmistakable startup warning on `stderr` plus one structured non-secret JSON audit line (`unifi.direct.outcome`) on `stderr` for every attempt (including argument and preview refusals).
 - **Preserved guardrails:** canonical schema validation, fail-closed traffic-list reference scans (`UNIFI_SCAN_INCOMPLETE`), single-write dispatch with no replay, and single-pass post-write read-back verification.
 - **Hard-blocked in every mode (1, 2, and 3, including `--unsafe-direct-unscoped`):** modifying or deleting `SYSTEM_DEFINED` rules, default-index (`2147483647`) rules, VLAN/network deletion, firewall zone deletion, device unadoption, and secret disclosure.
-- **MCP annotations:** all 7 `*_direct` tools declare `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`.
+- **MCP annotations:** all 8 `*_direct` tools declare `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`.
 
 ## Data-Flow Diagrams
 
@@ -109,10 +109,10 @@ sequenceDiagram
     Op->>Broker: Passkey ceremony (binds proposal SHA-256)
     Broker->>Broker: Record approval (pickup window 90s)
     loop Every 1-60s (or one-shot)
-        Exec->>Broker: GET /v1/unifi/work<br/>X-UniFi-Executor-Capabilities: policy,reorder,traffic_list
+        Exec->>Broker: GET /v1/unifi/work<br/>X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch
         Broker-->>Exec: {request_ids: [...], recover_ids: [...]}
     end
-    Exec->>Broker: POST /v1/unifi/requests/{id}/claim<br/>X-UniFi-Executor-Capabilities: policy,reorder,traffic_list
+    Exec->>Broker: POST /v1/unifi/requests/{id}/claim<br/>X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch
     Broker-->>Exec: {proposal, grant (<= 90s), signature (Ed25519)}
     Exec->>Exec: broker.VerifyClaim (sig, digest, identity, request_id, TTL)
     Exec->>Ctrl: Controller.Recheck live state vs scope.json & approved proposal
@@ -180,14 +180,15 @@ Inspection responses pass through strict field allowlists (including nested poli
 On `GET /v1/unifi/work`, `GET /v1/unifi/requests/{id}/recovery`, and `POST /v1/unifi/requests/{id}/claim`, `unifi-firewall-executor` sends:
 
 ```text
-X-UniFi-Executor-Capabilities: policy,reorder,traffic_list
+X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch
 ```
 
 - `privilege-broker` treats an executor that omits this header as supporting only `policy`.
-- Operations requiring `reorder` or `traffic_list` are queued, claimed, and recovered only for executors advertising the matching capability.
-- Result payloads carry exactly the observed ID matching the operation family:
+- Operations requiring `reorder`, `traffic_list`, or `policy_batch` are queued, claimed, and recovered only for executors advertising the matching capability.
+- Result payloads carry exactly the observed fields matching the operation family:
   - Policy operations (`create`, `update`, `delete`): `observed_policy_id` (UUID or `null`).
   - Traffic matching list operations (`traffic_list_*`): `observed_list_id` (UUID or `null`).
+  - Policy batch operations (`policy_batch`): `batch` (`created_policy_ids`, `updated_policy_ids`, `deleted_policy_ids`, `reorder_status`, `steps_total`, `steps_attempted`, `steps_verified`, `failed_step_index`, `steps` — mutually exclusive with `observed_*_id`; `steps` may be omitted on compact `GET /v1/unifi/requests` summaries).
   - Reorder operations (`reorder`): no observed ID field.
 
 ### Canonical JSON, Proposal, Response & Grant Bounds
@@ -281,13 +282,14 @@ All codes below are defined in `internal/unifi/errors.go`.
 | `UNIFI_BROKER_CONFIG` | `internal/broker` | Invalid `UNIFI_BROKER_URL` (must be single HTTPS origin), missing/unreadable mTLS cert/key/CA files, or invalid cert/key pair. |
 | `UNIFI_BROKER_REFUSED` | `internal/broker` | Broker returned HTTP `400`, `401`, `403`, `404`, `409`, `413`, or `422`. |
 | `UNIFI_BROKER_RATE_LIMITED` | `internal/broker` | Broker returned HTTP `429` (rate limit or pending-request cap) without reading or echoing response bodies. |
-| `UNIFI_BROKER_UNSUPPORTED` | `internal/broker` | Broker returned HTTP `404` or `405` on `GET /v1/unifi/requests` (for example `privilege-broker 0.4.0`). |
+| `UNIFI_BROKER_UNSUPPORTED` | `internal/broker` | Broker returned HTTP `404` or `405` on `GET /v1/unifi/requests`, or HTTP `405` on `POST /v1/unifi/requests` (for example, submitting `policy_batch` to an older broker). |
 | `UNIFI_BROKER_UNAVAILABLE` | `internal/broker` | Broker connection/TLS/redirect error or HTTP `5xx`. When returned after `POST /v1/unifi/requests`, the approval-request outcome is unknown (do not retry blindly; check pending requests first). |
 | `UNIFI_BROKER_INVALID` | `internal/broker` | Broker response exceeded 64 KiB, was invalid/non-object JSON, mismatched `request_id`, or had invalid `approval_url`, outcome, queue (`> 20`), request list (`> 100`), or recovery proposal. When returned after `POST /v1/unifi/requests`, the approval-request outcome is unknown (do not retry blindly; check pending requests first). |
 | `UNIFI_GRANT_REFUSED` | `internal/broker` | Invalid/missing Ed25519 signature, schema mismatch, `request_id`/`executor`/`proposal_digest` mismatch, or grant TTL outside `0 < ttl <= 90` s / not currently valid. |
 | `UNIFI_GRANT_EXPIRED` | `internal/firewall` | Grant expired between `broker.VerifyClaim` and controller write (after `Controller.Recheck`). |
 | `UNIFI_VERIFIED` | `internal/firewall` | Outcome code for `state: "succeeded"` after `Controller.ReadBack` matched approved state and exact ordering. |
-| `UNIFI_READBACK_UNVERIFIED` | `internal/firewall` | Outcome code for `state: "uncertain"` when write or read-back failed, lost ID, or observed controller state did not match the approved proposal. |
+| `UNIFI_READBACK_UNVERIFIED` | `internal/firewall` | Outcome code for `state: "uncertain"` when write or read-back failed, lost ID, step `0` of a `policy_batch` failed before verifying any step, or observed controller state did not match the approved proposal. |
+| `UNIFI_BATCH_PARTIAL_UNCERTAIN` | `internal/firewall` | Outcome code for `state: "uncertain"` when a `policy_batch` verified at least one step or completed all steps and then halted/failed/expired/panicked on a later step or final `after_order`. Zero automatic retries or rollbacks are performed; `result.batch` carries verified-only IDs and per-step statuses. |
 
 ### Named Startup Configuration Errors (Exit Code `2`, `#55`)
 

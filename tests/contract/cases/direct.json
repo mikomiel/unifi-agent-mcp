@@ -13,6 +13,7 @@
           "unifi_audit_firewall",
           "unifi_config_map",
           "unifi_device_health",
+          "unifi_firewall_batch_direct",
           "unifi_firewall_create_direct",
           "unifi_firewall_delete_direct",
           "unifi_firewall_policies",
@@ -33,6 +34,7 @@
         "unifi_firewall_update_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
         "unifi_firewall_delete_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
         "unifi_firewall_reorder_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+        "unifi_firewall_batch_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
         "unifi_traffic_list_create_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
         "unifi_traffic_list_update_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
         "unifi_traffic_list_delete_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
@@ -419,6 +421,67 @@
             "code": "UNIFI_SCAN_INCOMPLETE",
             "unscoped": false,
             "target_id": "${LIST_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:batch-create-update-delete-reorder-with-audit",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "tool": "unifi_firewall_batch_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "source_zone": "${SOURCE_ZONE_ID}",
+        "destination_zone": "${DEST_ZONE_ID}",
+        "steps": [
+          {
+            "op": "create",
+            "client_ref": "ref:web",
+            "rule": {
+              "name": "Direct Batch Web",
+              "loggingEnabled": false,
+              "action": {"type": "ALLOW", "allowReturnTraffic": true},
+              "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+              "destination": {"zoneId": "${DEST_ZONE_ID}"},
+              "ipProtocolScope": {"ipVersion": "IPV4"}
+            }
+          },
+          {"op": "update", "policy_id": "${POLICY_2_ID}", "edit": {"name": "Batch Updated"}}
+        ],
+        "after_order": {
+          "beforeSystemDefined": [],
+          "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_2_ID}", "${POLICY_3_ID}", "ref:web"]
+        },
+        "reason": "Direct batch parity test"
+      },
+      "expect": {
+        "state": "succeeded",
+        "code": "UNIFI_VERIFIED",
+        "unscoped": false,
+        "batch": {
+          "reorder_status": "skipped_already_matched",
+          "steps_total": 2,
+          "steps_attempted": 2,
+          "steps_verified": 2,
+          "failed_step_index": null
+        }
+      },
+      "expect_controller_writes": {
+        "$exact": [
+          ["POST", "/v1/sites/${SITE_ID}/firewall/policies"],
+          ["PUT", "/v1/sites/${SITE_ID}/firewall/policies/${POLICY_2_ID}"]
+        ]
+      },
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "info",
+            "operation": "policy_batch",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "unscoped": false
           }
         ]
       }

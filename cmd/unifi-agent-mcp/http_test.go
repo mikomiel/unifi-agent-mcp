@@ -307,7 +307,7 @@ func TestBearerAuthToolIsolationAndProtections(t *testing.T) {
 		}
 	})
 
-	t.Run("request token sees exact 18 tools", func(t *testing.T) {
+	t.Run("request token sees exact 19 tools", func(t *testing.T) {
 		resp, body := postJSONRPC(t, baseURL+"/mcp", testReqTok, listReq, nil)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("status = %d, want 200 (body=%q)", resp.StatusCode, body)
@@ -315,7 +315,7 @@ func TestBearerAuthToolIsolationAndProtections(t *testing.T) {
 		got := toolNamesFromListResponse(t, extractSSEJSON(t, body))
 		want := append(tools.DiagnosticToolNames(), tools.ApprovalToolNames()...)
 		slices.Sort(want)
-		if !slices.Equal(got, want) || len(got) != 18 {
+		if !slices.Equal(got, want) || len(got) != 19 {
 			t.Fatalf("request tools (%d) = %v, want (%d) %v", len(got), got, len(want), want)
 		}
 	})

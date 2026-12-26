@@ -381,6 +381,9 @@ func (c *Controller) Recheck(ctx context.Context, p *policy.Proposal) error {
 	if p == nil {
 		return unifi.NewError(unifi.CodeTargetRefused, "proposal is required")
 	}
+	if p.IsBatch() {
+		return c.RecheckBatch(ctx, p)
+	}
 	if err := c.checkProposalScope(p); err != nil {
 		return err
 	}
@@ -395,6 +398,8 @@ func (c *Controller) Recheck(ctx context.Context, p *policy.Proposal) error {
 
 func (c *Controller) checkProposalScope(p *policy.Proposal) error {
 	switch {
+	case p.IsBatch():
+		return c.checkBatchScope(p)
 	case p.IsReorder():
 		return targetRefused(policy.CheckReorder(c.scope, c.opts, p.Target))
 	case p.IsTrafficList():
@@ -606,58 +611,68 @@ func (c *Controller) readBackList(ctx context.Context, p *policy.Proposal, listI
 }
 
 func (c *Controller) readBackPolicy(ctx context.Context, p *policy.Proposal, policyID string) (bool, error) {
-	obsOrder, err := c.Order(ctx, p.Target)
+	_, ok, err := c.readBackPolicyStep(ctx, p.Target, p.Order, p.Operation, policyID, p.After)
+	return ok, err
+}
+
+func (c *Controller) readBackPolicyStep(ctx context.Context, target policy.RuleTarget, expectedOrder policy.RuleOrder, op, policyID string, after map[string]any) (policy.RuleOrder, bool, error) {
+	obsOrder, err := c.Order(ctx, target)
 	if err != nil {
-		return false, err
+		return policy.RuleOrder{}, false, err
 	}
 	if policyID == "" {
-		return false, nil
+		return obsOrder, false, nil
 	}
-	if p.Operation == policy.OpDelete {
-		if !obsOrder.Equal(p.Order.Without(policyID)) {
-			return false, nil
+	if op == policy.OpDelete {
+		if !obsOrder.Equal(expectedOrder.Without(policyID)) {
+			return obsOrder, false, nil
 		}
-		_, err := c.Rule(ctx, p.Target.SiteID, policyID)
+		_, err := c.Rule(ctx, target.SiteID, policyID)
 		if err == nil {
-			return false, nil
+			return obsOrder, false, nil
 		}
 		if unifi.CodeOf(err) == unifi.CodeAPIUnsupported {
-			return true, nil
+			return obsOrder, true, nil
 		}
-		return false, err
+		return obsOrder, false, err
 	}
-	if p.Operation == policy.OpCreate {
-		if !obsOrder.Without(policyID).Equal(p.Order) || obsOrder.Equal(p.Order) {
-			return false, nil
+	if op == policy.OpCreate {
+		if !obsOrder.Without(policyID).Equal(expectedOrder) || obsOrder.Equal(expectedOrder) {
+			return obsOrder, false, nil
 		}
-	} else if !obsOrder.Equal(p.Order) {
+	} else if !obsOrder.Equal(expectedOrder) {
+		return obsOrder, false, nil
+	}
+	ok, err := c.policyMatchesBody(ctx, target, policyID, after)
+	return obsOrder, ok, err
+}
+
+func (c *Controller) policyMatchesBody(ctx context.Context, target policy.RuleTarget, policyID string, after map[string]any) (bool, error) {
+	if after == nil {
 		return false, nil
 	}
-	if p.After == nil {
-		return false, nil
-	}
-	observed, err := c.Rule(ctx, p.Target.SiteID, policyID)
+	observed, err := c.Rule(ctx, target.SiteID, policyID)
 	if err != nil {
 		return false, err
 	}
-	target, err := userTarget(p.Target.SiteID, policyID, observed)
-	if err != nil || target != p.Target {
+	gotTarget, err := userTarget(target.SiteID, policyID, observed)
+	if err != nil || gotTarget != target {
 		return false, err
 	}
 	// Any omitted write field must be unset or equal a strict-type controller default.
 	for k := range writeFields {
-		if _, approved := p.After[k]; approved {
+		if _, approved := after[k]; approved {
 			continue
 		}
 		if !isUnsetOrDefault(k, observed[k]) {
 			return false, nil
 		}
 	}
-	projected := make(map[string]any, len(p.After))
-	for k := range p.After {
+	projected := make(map[string]any, len(after))
+	for k := range after {
 		projected[k] = observed[k]
 	}
-	return policy.EqualNormalized(projected, p.After)
+	return policy.EqualNormalized(projected, after)
 }
 
 func (c *Controller) checkReferences(ctx context.Context, siteID string, body map[string]any) error {
@@ -825,18 +840,22 @@ func supportedBody(rule map[string]any) (map[string]any, error) {
 }
 
 func approvedBody(p *policy.Proposal) (map[string]any, error) {
-	if p.After == nil {
+	return approvedBodyFor(p.Target, p.After)
+}
+
+func approvedBodyFor(expectedTarget policy.RuleTarget, after map[string]any) (map[string]any, error) {
+	if after == nil {
 		return nil, unifi.NewError(unifi.CodeTargetRefused, "the proposal carries no replacement body")
 	}
-	body, err := policy.CanonicalPolicy(p.After)
+	body, err := policy.CanonicalPolicy(after)
 	if err != nil {
 		return nil, unifi.NewError(unifi.CodeRuleUnsupported, "the approved body is outside the supported profile")
 	}
-	if !canonicalEqual(body, p.After) {
+	if !canonicalEqual(body, after) {
 		return nil, unifi.NewError(unifi.CodeTargetRefused, "the approved body is not canonical")
 	}
-	target, err := extractBodyTarget(p.Target.SiteID, body)
-	if err != nil || target != p.Target {
+	target, err := extractBodyTarget(expectedTarget.SiteID, body)
+	if err != nil || target != expectedTarget {
 		return nil, unifi.NewError(unifi.CodeTargetRefused, "the approved body leaves its zone pair")
 	}
 	return body, nil

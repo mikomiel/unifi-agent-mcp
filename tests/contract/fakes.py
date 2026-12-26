@@ -366,7 +366,9 @@ class ControllerFaults:
     missing_relations: list[str] = field(default_factory=list)
     policy_page_mode: str | None = None
     write_status: int | None = None
+    fail_write_at: int | None = None
     ignore_write: bool = False
+    insert_at_front: bool = False
     readback_report_flow: bool | None = None
     readback_description: str | None = None
 
@@ -411,6 +413,8 @@ class FakeUniFiServer:
         self.faults = ControllerFaults()
         self.requests: list[tuple[str, str, dict[str, list[str]], Any]] = []
         self._page_calls = 0
+        self._write_calls = 0
+        self._created_policies = 0
 
         owner = self
 
@@ -468,6 +472,8 @@ class FakeUniFiServer:
             self.faults = ControllerFaults(**(faults or {}))
             self.requests = []
             self._page_calls = 0
+            self._write_calls = 0
+            self._created_policies = 0
 
     def _send(
         self,
@@ -546,6 +552,10 @@ class FakeUniFiServer:
 
             if faults.write_status is not None:
                 self._send_json(handler, faults.write_status, {"error": "write fault"})
+                return
+            self._write_calls += 1
+            if faults.fail_write_at is not None and self._write_calls == faults.fail_write_at:
+                self._send_json(handler, 503, {"error": "injected write fault"})
                 return
 
             self._handle_write(handler, method, path, body, faults)
@@ -751,13 +761,22 @@ class FakeUniFiServer:
             return
         if (method, path) == ("POST", f"{prefix}/firewall/policies"):
             created = copy.deepcopy(body)
-            created["id"] = NEW_POLICY_ID
-            created["index"] = 10010
+            new_id = (
+                NEW_POLICY_ID
+                if self._created_policies == 0
+                else f"a2000000-0000-4000-8000-0000000000{0xff - self._created_policies:02x}"
+            )
+            self._created_policies += 1
+            created["id"] = new_id
+            created["index"] = 10010 + self._created_policies
             created["metadata"] = {"origin": "USER_DEFINED", "configurable": True}
             self._apply_readback_defaults(created, faults)
             if not faults.ignore_write:
                 self.state["policies"].append(created)
-                self.state["order"]["afterSystemDefined"].append(NEW_POLICY_ID)
+                if faults.insert_at_front:
+                    self.state["order"]["afterSystemDefined"].insert(0, new_id)
+                else:
+                    self.state["order"]["afterSystemDefined"].append(new_id)
             self._send_json(handler, 201, created)
             return
         if path.startswith(f"{prefix}/firewall/policies/"):
@@ -936,18 +955,37 @@ class FakeBrokerServer:
                 )
                 return
 
+            def _caps_has_batch() -> bool:
+                raw = headers.get("x-unifi-executor-capabilities", "")
+                tokens = {tok.strip() for tok in raw.split(",") if tok.strip()}
+                return "policy_batch" in tokens
+
+            def _is_batch_id(rid: str, source: dict[str, dict[str, Any]], *, wrapped: bool) -> bool:
+                entry = source.get(rid)
+                if not isinstance(entry, dict):
+                    return False
+                proposal = entry.get("proposal") if wrapped else entry
+                return isinstance(proposal, dict) and proposal.get("operation") == "policy_batch"
+
             if (method, path) == ("GET", "/v1/unifi/work"):
                 if faults.work_status is not None:
                     self._send_json(
                         handler, faults.work_status, {"error": "broker fault"}
                     )
                     return
+                allow_batch = _caps_has_batch()
                 self._send_json(
                     handler,
                     200,
                     {
-                        "request_ids": list(self.queue_ready),
-                        "recover_ids": list(self.queue_recover),
+                        "request_ids": [
+                            rid for rid in self.queue_ready
+                            if allow_batch or not _is_batch_id(rid, self.claims, wrapped=True)
+                        ],
+                        "recover_ids": [
+                            rid for rid in self.queue_recover
+                            if allow_batch or not _is_batch_id(rid, self.recoveries, wrapped=False)
+                        ],
                     },
                 )
                 return
@@ -961,6 +999,9 @@ class FakeBrokerServer:
                 if rid not in self.recoveries:
                     self._send_json(handler, 404, {"error": "missing recovery"})
                     return
+                if _is_batch_id(rid, self.recoveries, wrapped=False) and not _caps_has_batch():
+                    self._send_json(handler, 409, {"code": "CAPABILITY_MISSING", "error": "missing policy_batch capability"})
+                    return
                 self._send_json(handler, 200, {"proposal": self.recoveries[rid]})
                 return
 
@@ -972,6 +1013,9 @@ class FakeBrokerServer:
                 rid = path.split("/")[4]
                 if rid not in self.claims:
                     self._send_json(handler, 404, {"error": "missing claim"})
+                    return
+                if _is_batch_id(rid, self.claims, wrapped=True) and not _caps_has_batch():
+                    self._send_json(handler, 409, {"code": "CAPABILITY_MISSING", "error": "missing policy_batch capability"})
                     return
                 self._send_json(handler, 200, self.claims[rid])
                 return

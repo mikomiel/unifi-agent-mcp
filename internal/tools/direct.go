@@ -22,6 +22,7 @@ var directToolNames = []string{
 	"unifi_firewall_update_direct",
 	"unifi_firewall_delete_direct",
 	"unifi_firewall_reorder_direct",
+	"unifi_firewall_batch_direct",
 	"unifi_traffic_list_create_direct",
 	"unifi_traffic_list_update_direct",
 	"unifi_traffic_list_delete_direct",
@@ -33,7 +34,7 @@ func DirectToolNames() []string {
 }
 
 // NewDirectServer returns an MCP server exposing the 9 read-only diagnostic tools
-// plus the 7 explicitly enabled Mode 3 direct firewall and traffic-list mutation tools.
+// plus the 8 explicitly enabled Mode 3 direct firewall and traffic-list mutation tools (17 total).
 func NewDirectServer(impl *mcp.Implementation, backend Backend) (*mcp.Server, error) {
 	if backend.Controller == nil || backend.Broker != nil {
 		return nil, unifi.NewError(unifi.CodeMCPConfig, "direct mode requires a controller and forbids a broker client")
@@ -56,6 +57,19 @@ func runDirect(ctx context.Context, backend Backend, op, targetID, reason string
 		return nil, err
 	}
 	out := firewall.ExecuteDirect(ctx, backend.Controller, proposal, backend.Stderr, backend.now)
+	if out.State == "refused" {
+		return nil, unifi.NewError(out.Code, "direct operation refused")
+	}
+	return out, nil
+}
+
+func runDirectBatch(ctx context.Context, backend Backend, reason string, buildPreview func() (*policy.Proposal, error)) (any, error) {
+	proposal, err := buildPreview()
+	if err != nil {
+		emitDirectRefusal(backend, policy.OpPolicyBatch, "", reason, err)
+		return nil, err
+	}
+	out := firewall.ExecuteBatchDirect(ctx, backend.Controller, proposal, backend.Stderr, backend.now)
 	if out.State == "refused" {
 		return nil, unifi.NewError(out.Code, "direct operation refused")
 	}
@@ -258,6 +272,21 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 		}
 		return runDirect(ctx, backend, policy.OpReorder, "", reason, func() (*policy.Proposal, error) {
 			return backend.Controller.ReorderPreview(ctx, siteID, srcZone, dstZone, order, reason)
+		})
+	})
+
+	registerWriteTool(server, &mcp.Tool{
+		Name:        "unifi_firewall_batch_direct",
+		Description: "Directly apply a single-zone-pair batch of user-defined firewall policy mutations and optional final ordering with per-step read-back verification.",
+		InputSchema: batchInputSchema(),
+		Annotations: directAnnotations(),
+	}, backend, toolDirectWrite, func(ctx context.Context, raw []byte) (any, error) {
+		args, rawReason, err := decodeBatchCallArgs(raw)
+		if err != nil {
+			return directArgRefusal(backend, policy.OpPolicyBatch, nil, rawReason, err)
+		}
+		return runDirectBatch(ctx, backend, args.reason, func() (*policy.Proposal, error) {
+			return backend.Controller.BatchPreview(ctx, args.siteID, args.srcZone, args.dstZone, args.steps, args.afterOrder, args.reason)
 		})
 	})
 

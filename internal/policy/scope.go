@@ -428,6 +428,101 @@ func CheckReorderPositions(scope *PolicyScope, current, proposed RuleOrder) erro
 	return nil
 }
 
+// CheckBatchReorderPositions enforces protected-policy pinning for a policy_batch after_order:
+//  1. Every protected policy stays in the same partition (beforeSystemDefined vs afterSystemDefined).
+//  2. Relative order among protected policies stays unchanged.
+//  3. No surviving unprotected policy crosses a protected policy.
+//  4. When there are zero create and zero delete steps, protected policies keep exact absolute indices.
+//  5. In scoped mode (!opts.Unscoped), no created client_ref is placed ahead of a protected policy
+//     in the same partition.
+func CheckBatchReorderPositions(scope *PolicyScope, opts ScopeOptions, beforeOrder, afterOrder RuleOrder, createdRefs, deletedIDs []string) error {
+	if scope == nil || len(scope.ProtectedPolicyIDs) == 0 {
+		return nil
+	}
+	if len(createdRefs) == 0 && len(deletedIDs) == 0 {
+		if err := CheckReorderPositions(scope, beforeOrder, afterOrder); err != nil {
+			return err
+		}
+	}
+	createdSet := make(map[string]struct{}, len(createdRefs))
+	for _, ref := range createdRefs {
+		createdSet[ref] = struct{}{}
+	}
+	deletedSet := make(map[string]struct{}, len(deletedIDs))
+	for _, id := range deletedIDs {
+		deletedSet[strings.ToLower(id)] = struct{}{}
+	}
+	type orderPos struct {
+		part int
+		idx  int
+	}
+	beforePos := make(map[string]orderPos, len(beforeOrder.BeforeSystemDefined)+len(beforeOrder.AfterSystemDefined))
+	afterPos := make(map[string]orderPos, len(afterOrder.BeforeSystemDefined)+len(afterOrder.AfterSystemDefined))
+	beforeProtected := [2][]string{}
+	afterProtected := [2][]string{}
+	survivingUnprotected := make([]string, 0)
+	protectedIDs := make([]string, 0)
+
+	for part, group := range [2][]string{beforeOrder.BeforeSystemDefined, beforeOrder.AfterSystemDefined} {
+		for idx, id := range group {
+			norm := strings.ToLower(id)
+			beforePos[norm] = orderPos{part: part, idx: idx}
+			if _, deleted := deletedSet[norm]; deleted {
+				continue
+			}
+			if scope.isProtected(norm) {
+				beforeProtected[part] = append(beforeProtected[part], norm)
+				protectedIDs = append(protectedIDs, norm)
+			} else {
+				survivingUnprotected = append(survivingUnprotected, norm)
+			}
+		}
+	}
+	for part, group := range [2][]string{afterOrder.BeforeSystemDefined, afterOrder.AfterSystemDefined} {
+		seenCreatedRef := false
+		for idx, entry := range group {
+			if _, isRef := createdSet[entry]; isRef {
+				seenCreatedRef = true
+				continue
+			}
+			norm := strings.ToLower(entry)
+			afterPos[norm] = orderPos{part: part, idx: idx}
+			if scope.isProtected(norm) {
+				if !opts.Unscoped && seenCreatedRef {
+					return &TargetRefusedError{Detail: "a created policy cannot be placed ahead of a protected policy"}
+				}
+				afterProtected[part] = append(afterProtected[part], norm)
+			}
+		}
+	}
+	for part := range 2 {
+		if !slices.Equal(beforeProtected[part], afterProtected[part]) {
+			return &TargetRefusedError{Detail: "the ordering moves a protected policy"}
+		}
+	}
+	beforeLess := func(a, b orderPos) bool {
+		return a.part < b.part || (a.part == b.part && a.idx < b.idx)
+	}
+	for _, prot := range protectedIDs {
+		bp, okB := beforePos[prot]
+		ap, okA := afterPos[prot]
+		if !okB || !okA || bp.part != ap.part {
+			return &TargetRefusedError{Detail: "the ordering moves a protected policy"}
+		}
+		for _, unprot := range survivingUnprotected {
+			bu, okBU := beforePos[unprot]
+			au, okAU := afterPos[unprot]
+			if !okBU || !okAU {
+				continue
+			}
+			if beforeLess(bu, bp) != beforeLess(au, ap) {
+				return &TargetRefusedError{Detail: "the ordering moves a policy across a protected policy"}
+			}
+		}
+	}
+	return nil
+}
+
 // CheckListSite enforces traffic_list_sites unless ScopeOptions.Unscoped is set.
 func CheckListSite(scope *PolicyScope, opts ScopeOptions, siteID string) error {
 	if opts.Unscoped {

@@ -783,6 +783,372 @@
       },
       "expect_controller_writes": {"$exact": []},
       "expect_reported": {"$exact": []}
+    },
+    {
+      "id": "executor:policy-batch-verified-with-reorder",
+      "kind": "executor",
+      "controller_faults": {"insert_at_front": true},
+      "check_capability_header": true,
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "policy_batch",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "before_order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_2_ID}", "${POLICY_3_ID}"]
+            },
+            "steps": [
+              {
+                "op": "create",
+                "client_ref": "ref:allow-web",
+                "after": {
+                  "action": {"allowReturnTraffic": true, "type": "ALLOW"},
+                  "destination": {"zoneId": "${DEST_ZONE_ID}"},
+                  "enabled": false,
+                  "ipProtocolScope": {"ipVersion": "IPV4"},
+                  "loggingEnabled": false,
+                  "name": "Batch Created Rule",
+                  "source": {"zoneId": "${SOURCE_ZONE_ID}"}
+                }
+              },
+              {
+                "op": "delete",
+                "policy_id": "${POLICY_2_ID}",
+                "before": {
+                  "id": "${POLICY_2_ID}",
+                  "name": "Allow Metrics",
+                  "enabled": true,
+                  "index": 10001,
+                  "metadata": {"origin": "USER_DEFINED", "configurable": true},
+                  "action": {"type": "ALLOW", "allowReturnTraffic": true},
+                  "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+                  "destination": {"zoneId": "${DEST_ZONE_ID}"},
+                  "ipProtocolScope": {"ipVersion": "IPV4"},
+                  "loggingEnabled": false,
+                  "description": "Metrics flow"
+                },
+                "after": null
+              }
+            ],
+            "after_order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_3_ID}", "ref:allow-web"]
+            },
+            "reason": "Create disabled rule, delete old rule, reorder"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {
+        "$exact": [
+          ["POST", "/v1/sites/${SITE_ID}/firewall/policies"],
+          ["DELETE", "/v1/sites/${SITE_ID}/firewall/policies/${POLICY_2_ID}"],
+          ["PUT", "/v1/sites/${SITE_ID}/firewall/policies/ordering"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "succeeded",
+              "code": "UNIFI_VERIFIED",
+              "batch": {
+                "reorder_status": "verified",
+                "steps_total": 2,
+                "steps_attempted": 2,
+                "steps_verified": 2,
+                "failed_step_index": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:policy-batch-mid-failure-no-retry",
+      "kind": "executor",
+      "controller_faults": {"fail_write_at": 2},
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "policy_batch",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "before_order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_2_ID}", "${POLICY_3_ID}"]
+            },
+            "steps": [
+              {
+                "op": "create",
+                "client_ref": "ref:allow-web",
+                "after": {
+                  "action": {"allowReturnTraffic": true, "type": "ALLOW"},
+                  "destination": {"zoneId": "${DEST_ZONE_ID}"},
+                  "enabled": false,
+                  "ipProtocolScope": {"ipVersion": "IPV4"},
+                  "loggingEnabled": false,
+                  "name": "Batch Created Rule",
+                  "source": {"zoneId": "${SOURCE_ZONE_ID}"}
+                }
+              },
+              {
+                "op": "delete",
+                "policy_id": "${POLICY_2_ID}",
+                "before": {
+                  "id": "${POLICY_2_ID}",
+                  "name": "Allow Metrics",
+                  "enabled": true,
+                  "index": 10001,
+                  "metadata": {"origin": "USER_DEFINED", "configurable": true},
+                  "action": {"type": "ALLOW", "allowReturnTraffic": true},
+                  "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+                  "destination": {"zoneId": "${DEST_ZONE_ID}"},
+                  "ipProtocolScope": {"ipVersion": "IPV4"},
+                  "loggingEnabled": false,
+                  "description": "Metrics flow"
+                },
+                "after": null
+              }
+            ],
+            "after_order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_3_ID}", "ref:allow-web"]
+            },
+            "reason": "Halt immediately on mid-batch failure without retry or rollback"
+          }
+        }
+      ],
+      "expect_exit_code": 1,
+      "expect_controller_writes": {
+        "$exact": [
+          ["POST", "/v1/sites/${SITE_ID}/firewall/policies"],
+          ["DELETE", "/v1/sites/${SITE_ID}/firewall/policies/${POLICY_2_ID}"]
+        ]
+      },
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "state": "uncertain",
+              "code": "UNIFI_BATCH_PARTIAL_UNCERTAIN",
+              "batch": {
+                "reorder_status": "not_attempted",
+                "steps_total": 2,
+                "steps_attempted": 2,
+                "steps_verified": 1,
+                "failed_step_index": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:policy-batch-drift-refuses-zero-writes",
+      "kind": "executor",
+      "controller_state": {
+        "order": {
+          "beforeSystemDefined": [],
+          "afterSystemDefined": ["${POLICY_2_ID}", "${POLICY_1_ID}", "${POLICY_3_ID}"]
+        }
+      },
+      "claims": [
+        {
+          "request_id": "${REQUEST_1_ID}",
+          "proposal": {
+            "operation": "policy_batch",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "before_order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_2_ID}", "${POLICY_3_ID}"]
+            },
+            "steps": [
+              {
+                "op": "delete",
+                "policy_id": "${POLICY_2_ID}",
+                "before": {
+                  "id": "${POLICY_2_ID}",
+                  "name": "Allow Metrics",
+                  "enabled": true,
+                  "index": 10001,
+                  "metadata": {"origin": "USER_DEFINED", "configurable": true},
+                  "action": {"type": "ALLOW", "allowReturnTraffic": true},
+                  "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+                  "destination": {"zoneId": "${DEST_ZONE_ID}"},
+                  "ipProtocolScope": {"ipVersion": "IPV4"},
+                  "loggingEnabled": false,
+                  "description": "Metrics flow"
+                },
+                "after": null
+              }
+            ],
+            "after_order": null,
+            "reason": "Must refuse drifted ordering before step 0"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_1_ID}",
+            "outcome": {
+              "$exact": {
+                "state": "refused",
+                "code": "UNIFI_POLICY_CHANGED"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:policy-batch-recovery-no-creates",
+      "kind": "executor",
+      "controller_state": {
+        "policies": [],
+        "order": {
+          "beforeSystemDefined": [],
+          "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_3_ID}"]
+        }
+      },
+      "recoveries": [
+        {
+          "request_id": "${REQUEST_2_ID}",
+          "proposal": {
+            "operation": "policy_batch",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "before_order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_2_ID}", "${POLICY_3_ID}"]
+            },
+            "steps": [
+              {
+                "op": "delete",
+                "policy_id": "${POLICY_2_ID}",
+                "before": {
+                  "id": "${POLICY_2_ID}",
+                  "name": "Allow Metrics",
+                  "enabled": true,
+                  "index": 10001,
+                  "metadata": {"origin": "USER_DEFINED", "configurable": true},
+                  "action": {"type": "ALLOW", "allowReturnTraffic": true},
+                  "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+                  "destination": {"zoneId": "${DEST_ZONE_ID}"},
+                  "ipProtocolScope": {"ipVersion": "IPV4"},
+                  "loggingEnabled": false,
+                  "description": "Metrics flow"
+                },
+                "after": null
+              }
+            ],
+            "after_order": null,
+            "reason": "Reconcile delete-only batch read-only"
+          }
+        }
+      ],
+      "expect_exit_code": 0,
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_2_ID}",
+            "outcome": {
+              "state": "succeeded",
+              "code": "UNIFI_VERIFIED",
+              "batch": {
+                "reorder_status": "none",
+                "steps_total": 1,
+                "steps_attempted": 1,
+                "steps_verified": 1,
+                "failed_step_index": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "executor:policy-batch-recovery-with-creates-uncertain",
+      "kind": "executor",
+      "recoveries": [
+        {
+          "request_id": "${REQUEST_2_ID}",
+          "proposal": {
+            "operation": "policy_batch",
+            "target": {
+              "site_id": "${SITE_ID}",
+              "source_zone": "${SOURCE_ZONE_ID}",
+              "destination_zone": "${DEST_ZONE_ID}"
+            },
+            "before_order": {
+              "beforeSystemDefined": [],
+              "afterSystemDefined": ["${POLICY_1_ID}", "${POLICY_2_ID}", "${POLICY_3_ID}"]
+            },
+            "steps": [
+              {
+                "op": "create",
+                "client_ref": "ref:allow-web",
+                "after": {
+                  "action": {"allowReturnTraffic": true, "type": "ALLOW"},
+                  "destination": {"zoneId": "${DEST_ZONE_ID}"},
+                  "enabled": false,
+                  "ipProtocolScope": {"ipVersion": "IPV4"},
+                  "loggingEnabled": false,
+                  "name": "Batch Created Rule",
+                  "source": {"zoneId": "${SOURCE_ZONE_ID}"}
+                }
+              }
+            ],
+            "after_order": null,
+            "reason": "Reconcile create batch must remain strictly uncertain"
+          }
+        }
+      ],
+      "expect_exit_code": 1,
+      "expect_controller_writes": {"$exact": []},
+      "expect_reported": {
+        "$exact": [
+          {
+            "request_id": "${REQUEST_2_ID}",
+            "outcome": {
+              "state": "uncertain",
+              "code": "UNIFI_READBACK_UNVERIFIED",
+              "batch": {
+                "steps_total": 1,
+                "steps_attempted": 1,
+                "steps_verified": 0,
+                "failed_step_index": 0,
+                "steps": [
+                  {"index": 0, "op": "create", "client_ref": "ref:allow-web", "policy_id": null, "status": "uncertain"}
+                ]
+              }
+            }
+          }
+        ]
+      }
     }
   ]
 }

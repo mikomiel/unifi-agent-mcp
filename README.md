@@ -6,8 +6,8 @@ Starts read-only by default, with opt-in passkey 2FA approvals via [privilege-br
 | Mode | Tools | Credential in MCP | Best For | Approval |
 | --- | --- | --- | --- | --- |
 | **Mode 1: Read-Only** *(default)* | 9 diagnostic | Viewer API key | Safe inspection, audits, tracing | None needed (no write tools) |
-| **Mode 2: Passkey 2FA** *(recommended for writes)* | 18 (9 read + 9 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.4.0+` |
-| **Mode 3: Unsafe Direct ("YOLO")** *(not recommended)* | 16 (9 read + 7 `*_direct`) | Site Admin write key | Disposable labs / single-operator opt-in | None (double opt-in + hard blocks + audit log) |
+| **Mode 2: Passkey 2FA** *(recommended for writes)* | 19 (9 read + 10 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.4.0+` (`policy_batch` requires a paired release) |
+| **Mode 3: Unsafe Direct ("YOLO")** *(not recommended)* | 17 (9 read + 8 `*_direct`) | Site Admin write key | Disposable labs / single-operator opt-in | None (double opt-in + hard blocks + audit log) |
 
 ## Quick Start (30 seconds)
 
@@ -106,7 +106,7 @@ Set `UNIFI_FIREWALL_SCOPE_FILE` to a JSON file that names what the service and e
 }
 ```
 
-Provide distinct, high-entropy `UNIFI_MCP_READ_TOKEN` and `UNIFI_MCP_REQUEST_TOKEN` values (or `UNIFI_MCP_READ_TOKEN_FILE` and `UNIFI_MCP_REQUEST_TOKEN_FILE`, never both), each at least 32 characters. By default, Mode 2 binds loopback on `UNIFI_MCP_PORT` (default `8080`) over `streamable-http` (or `sse` / `http` via `UNIFI_MCP_TRANSPORT`) and requires a TLS frontend for remote clients. The request token grants all 18 tools (9 diagnostic + 9 approval/status/list); the read token grants the 9 diagnostic tools.
+Provide distinct, high-entropy `UNIFI_MCP_READ_TOKEN` and `UNIFI_MCP_REQUEST_TOKEN` values (or `UNIFI_MCP_READ_TOKEN_FILE` and `UNIFI_MCP_REQUEST_TOKEN_FILE`, never both), each at least 32 characters. By default, Mode 2 binds loopback on `UNIFI_MCP_PORT` (default `8080`) over `streamable-http` (or `sse` / `http` via `UNIFI_MCP_TRANSPORT`) and requires a TLS frontend for remote clients. The request token grants all 19 tools (9 diagnostic + 10 approval/status/list); the read token grants the 9 diagnostic tools.
 
 A dedicated endpoint can serve the approval tools without MCP bearer tokens by setting `UNIFI_MCP_ISOLATED_APPROVAL=1` on `unifi-agent-mcp`. The CLI refuses `UNIFI_MCP_ISOLATED_APPROVAL=1` if any `UNIFI_MCP_*_TOKEN*` variable is set, or if `UNIFI_MCP_HOST` is non-loopback without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. Restrict that endpoint with transport or host firewall admission. See the [deployment guide](docs/deployment.md), [architecture guide](docs/architecture.md), and blank templates in [examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
 
@@ -122,6 +122,7 @@ Each proposal tool builds a typed proposal, submits it to the broker, and return
 | `unifi_firewall_update_request` | `readOnly: false`, `destructive: false` | Queue replacement or clearing of fields on a user-defined rule. |
 | `unifi_firewall_delete_request` | `readOnly: false`, `destructive: false` | Queue deletion of a user-defined rule. |
 | `unifi_firewall_reorder_request` | `readOnly: false`, `destructive: false` | Queue a new user-defined rule order for one zone pair. |
+| `unifi_firewall_batch_request` | `readOnly: false`, `destructive: false` | Queue a single-approval batch (`1`–`20` create/update/delete steps + optional `after_order`) for one zone pair. Requires a paired `privilege-broker` release supporting `policy_batch`. |
 | `unifi_traffic_list_create_request` | `readOnly: false`, `destructive: false` | Queue creation of a traffic matching list. |
 | `unifi_traffic_list_update_request` | `readOnly: false`, `destructive: false` | Queue replacement of a list's name and items. |
 | `unifi_traffic_list_delete_request` | `readOnly: false`, `destructive: false` | Queue deletion of an unreferenced list. |
@@ -146,6 +147,8 @@ An edit or delete requires an unprotected `USER_DEFINED` rule in a configured zo
 
 A reorder specifies the complete new order of user-defined rules in one zone pair as `beforeSystemDefined` and `afterSystemDefined` UUID arrays. It must be a changed permutation of the current order, and protected rules must keep their array and position.
 
+A `policy_batch` bundles `1`–`20` ordered steps (`create` starting disabled with optional `ref:`-prefixed `client_ref`, `update`, `delete`) plus an optional `after_order` for one directed zone pair under one passkey approval and `32 KiB` canonical JSON limit. Pre-flight drift checks run before step `0`; once dispatched, steps run sequentially with per-step read-back and zero automatic retries or rollbacks. Redundant `after_order` writes are skipped (`skipped_already_matched`). Mid-batch errors, timeouts, grant expiry, or panics report `uncertain` with `UNIFI_BATCH_PARTIAL_UNCERTAIN` (or `UNIFI_READBACK_UNVERIFIED` when step `0` fails before verifying any step) and verified-only IDs in `result.batch`.
+
 A traffic matching list has a `name`, a `type`, and `1` to `2,000` `items` (`PORTS`: `PORT_NUMBER`, `PORT_NUMBER_RANGE`; `IPV4_ADDRESSES`: `IP_ADDRESS`, `SUBNET`, `IP_ADDRESS_RANGE`; `IPV6_ADDRESSES`: `IP_ADDRESS`, `SUBNET`). Addresses are canonicalized; scoped IPv6, subnets with host bits, duplicates, and no-op updates are refused. Updates cannot change `type`.
 
 Both preview and executor scan every firewall policy of the site for references to the list. An incomplete, failed, or truncated scan refuses with `UNIFI_SCAN_INCOMPLETE`. Deletes fail with `UNIFI_TRAFFIC_LIST_REFERENCED` if any policy references the list. Updates fail with `UNIFI_TRAFFIC_LIST_REFERENCED` if a `SYSTEM_DEFINED`, derived, or default-index (`2147483647`) policy references the list, or if a protected/out-of-scope policy references it without a matching `traffic_list_exceptions` entry.
@@ -161,12 +164,13 @@ For disposable labs or explicit single-operator risk acceptance without passkey 
 
 Missing either half, setting `UNIFI_BROKER_URL`, setting `UNIFI_MCP_ISOLATED_APPROVAL=1`, setting any `UNIFI_MCP_*_TOKEN*` variable, or binding non-loopback HTTP without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` fails startup with exit code `2`. By default, Mode 3 still requires `UNIFI_FIREWALL_SCOPE_FILE`. Passing `--unsafe-direct-unscoped` (with `--unsafe-direct-writes`) waives site/zone targeting; if `UNIFI_FIREWALL_SCOPE_FILE` is still supplied, `protected_policy_ids`, `allow_reorder`, and `traffic_list_exceptions` remain enforced.
 
-Mode 3 registers the 9 diagnostic tools plus 7 distinct direct mutation tools (`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`):
+Mode 3 registers the 9 diagnostic tools plus 8 distinct direct mutation tools (`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`):
 
 - `unifi_firewall_create_direct`
 - `unifi_firewall_update_direct`
 - `unifi_firewall_delete_direct`
 - `unifi_firewall_reorder_direct`
+- `unifi_firewall_batch_direct`
 - `unifi_traffic_list_create_direct`
 - `unifi_traffic_list_update_direct`
 - `unifi_traffic_list_delete_direct`
@@ -187,7 +191,7 @@ Each executed or reconciled request emits one non-secret single-line JSON record
 
 Set `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` to an integer from `1` to `60` to run as a continuous polling daemon with `systemd` `sd_notify` readiness (`READY=1`), per-pass watchdog heartbeats (`WATCHDOG=1`), status updates (`STATUS=broker=...`), and clean shutdown (`STOPPING=1`) on `SIGTERM`/`SIGINT`. See [docs/deployment.md](docs/deployment.md), [docs/runbooks.md](docs/runbooks.md), and [systemd unit examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
 
-The executor needs `privilege-broker` `0.4.0` or later and sends `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list` on each work, claim, and recovery request. Traffic matching list results carry `observed_list_id`, policy results carry `observed_policy_id`, and reorder results carry no observed ID. Keep `allow_reorder` and `traffic_list_sites` synchronized with the broker's UniFi policy.
+The executor needs `privilege-broker` `0.4.0` or later (and a paired `privilege-broker` release supporting `policy_batch` to approve or execute batches) and sends `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch` on each work, claim, and recovery request. Traffic matching list results carry `observed_list_id`, policy results carry `observed_policy_id`, `policy_batch` results carry bounded `batch` details (mutually exclusive with observed IDs), and reorder results carry no observed ID. Keep `allow_reorder` and `traffic_list_sites` synchronized with the broker's UniFi policy.
 
 ## Documentation
 

@@ -26,12 +26,14 @@ type Broker interface {
 }
 
 // Outcome matches privilege-broker's UniFiResult schema.
-// ObservedPolicyID is populated only for policy ops, ObservedListID only for list ops, neither for reorder.
+// ObservedPolicyID is populated only for policy ops, ObservedListID only for list ops,
+// Batch only for policy_batch, and none for reorder.
 type Outcome struct {
 	State            string
 	Code             string
 	ObservedPolicyID *string
 	ObservedListID   *string
+	Batch            *broker.BatchResult
 }
 
 // ToMap formats Outcome for privilege-broker result reporting with strict ID mutual exclusion.
@@ -39,6 +41,12 @@ func (o Outcome) ToMap(p *policy.Proposal) map[string]any {
 	out := map[string]any{
 		"state": o.State,
 		"code":  o.Code,
+	}
+	if p.IsBatch() {
+		if o.Batch != nil {
+			out["batch"] = o.Batch
+		}
+		return out
 	}
 	if p.IsPolicy() {
 		if o.ObservedPolicyID != nil && *o.ObservedPolicyID != "" {
@@ -80,10 +88,16 @@ func outcomeLevel(state string) string {
 	}
 }
 
-// Execute re-checks, checks grant expiry, dispatches one write (no replay), and verifies read-back.
+// Execute re-checks, checks grant expiry, dispatches one write (or sequential batch without replay),
+// and verifies read-back.
 func Execute(ctx context.Context, ctrl *Controller, p *policy.Proposal, expiresAt int64, now func() time.Time) Outcome {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
+	}
+	if p != nil && p.IsBatch() {
+		st := newBatchExecState(p)
+		state, code, batch := executeBatch(ctx, ctrl, p, expiresAt, now, true, &st)
+		return Outcome{State: state, Code: code, Batch: batch}
 	}
 	if err := ctrl.Recheck(ctx, p); err != nil {
 		code := unifi.CodeOf(err)
@@ -113,6 +127,9 @@ func Execute(ctx context.Context, ctrl *Controller, p *policy.Proposal, expiresA
 
 // Reconcile resolves a previously claimed request through controller reads only.
 func Reconcile(ctx context.Context, ctrl *Controller, p *policy.Proposal) Outcome {
+	if p != nil && p.IsBatch() {
+		return reconcileBatch(ctx, ctrl, p)
+	}
 	observed := p.TargetID()
 	if err := ctrl.checkProposalScope(p); err != nil {
 		return makeOutcome(p, "uncertain", unifi.CodeReadbackUnverified, observed)
@@ -142,6 +159,9 @@ func EmitOutcome(w io.Writer, phase, requestID string, p *policy.Proposal, out O
 	}
 	if out.ObservedListID != nil && *out.ObservedListID != "" {
 		record["observed_list_id"] = *out.ObservedListID
+	}
+	if out.Batch != nil {
+		record["batch"] = out.Batch
 	}
 	// Best-effort stderr structured log write.
 	_ = runtime.WriteJSONLine(w, record)

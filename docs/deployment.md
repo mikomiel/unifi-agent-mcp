@@ -1,6 +1,6 @@
 # Split-Privilege Deployment Guide
 
-This guide describes how to deploy `unifi-agent-mcp` v1 (static Go binaries) alongside [privilege-broker](https://github.com/mikomiel/privilege-broker) (`0.4.0` or later) using dedicated OS accounts, split controller credentials, mTLS broker identities, and network-layer admission.
+This guide describes how to deploy `unifi-agent-mcp` v1 (static Go binaries) alongside [privilege-broker](https://github.com/mikomiel/privilege-broker) (`0.4.0` or later; `policy_batch` requires a paired `privilege-broker` release that advertises and enforces the `policy_batch` contract) using dedicated OS accounts, split controller credentials, mTLS broker identities, and network-layer admission.
 
 Blank templates for every file below live under [`docs/examples/`](examples/).
 
@@ -164,7 +164,7 @@ Notes on unit types and executor modes:
 | Event / Signal | Key Fields | Purpose |
 | --- | --- | --- |
 | `unifi.executor.broker` | `level` (`info`/`error`), `state` (`reachable`/`unreachable`), optional `code`, optional `http_status` | Emitted once on initial reachability check and on each reachable/unreachable transition. |
-| `unifi.executor.outcome` | `level` (`info`/`warning`/`error`), `phase` (`execute`/`reconcile`), `request_id`, `operation`, `state`, `code`, optional `observed_policy_id`/`observed_list_id` | One record per executed or reconciled request. |
+| `unifi.executor.outcome` | `level` (`info`/`warning`/`error`), `phase` (`execute`/`reconcile`), `request_id`, `operation`, `state`, `code`, optional `observed_policy_id`/`observed_list_id`/`batch` | One record per executed or reconciled request. |
 | `unifi.executor.error` | `level` (`error`), `code`, optional `http_status`, optional `request_id` | Emitted on broker pass or per-request failures (repeated identical pass errors are throttled to once per `60` s in daemon mode). |
 | `systemd` `STATUS=` | `broker=reachable\|unreachable last_ok=<RFC3339\|none> [last_error=<CODE>]` | Visible in `systemctl status unifi-firewall-executor.service`. |
 
@@ -191,7 +191,7 @@ Sample alerts (adapt job/unit labels to your collector; `journald` equivalents u
    expr: |
      count_over_time({unit="unifi-firewall-executor.service"} |= `"event":"unifi.executor.outcome"` |= `"state":"uncertain"` [5m]) > 0
    annotations:
-     summary: "unifi-firewall-executor recorded an uncertain outcome (UNIFI_READBACK_UNVERIFIED)"
+     summary: "unifi-firewall-executor recorded an uncertain outcome (UNIFI_READBACK_UNVERIFIED or UNIFI_BATCH_PARTIAL_UNCERTAIN)"
      description: "Follow docs/runbooks.md section 4 to inspect live controller state before submitting a new proposal."
    ```
 
@@ -202,3 +202,7 @@ Sample alerts (adapt job/unit labels to your collector; `journald` equivalents u
    - Try updating a `SYSTEM_DEFINED` or `protected_policy_ids` policy (`UNIFI_TARGET_REFUSED`).
 3. Propose creating a **disabled** test rule inside an admitted `targets` pair (`unifi_firewall_create_request`), approve via the returned passkey `approval_url`, and confirm `unifi_firewall_request_status` reaches `succeeded` / `UNIFI_VERIFIED`.
 4. Delete the temporary test rule via `unifi_firewall_delete_request` + passkey approval and confirm the baseline policy count matches.
+
+### Paired `privilege-broker` Version for `policy_batch`
+
+`unifi-firewall-executor` advertises `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch`. Deploy a paired `privilege-broker` release that supports `policy_batch` (newer than `0.4.0`, implementing the typed `policy_batch` proposal schema, single-page batch approval UI, capability gating on `work`/`claim`/`recovery`, and bounded `result.batch` storage) before enabling `unifi_firewall_batch_request`. Submitting `policy_batch` to an older broker fails closed with `UNIFI_BROKER_REFUSED` or `UNIFI_BROKER_UNSUPPORTED` (HTTP `405`) and performs zero controller writes.
