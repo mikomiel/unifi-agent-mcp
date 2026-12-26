@@ -527,3 +527,49 @@ func TestPanicRecoveryLogsToStderrAndKeepsSessionAlive(t *testing.T) {
 	}
 	_ = decodeEnvelope(t, res2)
 }
+
+type workerPanicDiagAPI struct {
+	*stubDiagAPI
+	panicOnDetail bool
+}
+
+func (w *workerPanicDiagAPI) Get(ctx context.Context, path string, q url.Values) (map[string]any, error) {
+	if w.panicOnDetail && strings.Contains(path, "/devices/"+testDev1) {
+		panic("synthetic-worker-panic-sentinel")
+	}
+	return w.stubDiagAPI.Get(ctx, path, q)
+}
+
+func TestWorkerPanicRecoveryLogsToStderrAndKeepsSessionAlive(t *testing.T) {
+	var stderr bytes.Buffer
+	api := &workerPanicDiagAPI{stubDiagAPI: newStubDiagAPI(), panicOnDetail: true}
+	session := connectReadOnly(t, tools.Backend{Diagnostics: api, Stderr: &stderr})
+
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "unifi_device_health"})
+	if err != nil {
+		t.Fatalf("CallTool after worker panic: %v", err)
+	}
+	if !res.IsError {
+		t.Fatal("expected IsError=true on worker panic")
+	}
+	msg := resultText(t, res)
+	if msg != unifi.CodeUpstreamUnavailable+": internal tool error" {
+		t.Fatalf("error = %q, want %q", msg, unifi.CodeUpstreamUnavailable+": internal tool error")
+	}
+	if strings.Contains(msg, "synthetic-worker-panic-sentinel") {
+		t.Fatalf("worker panic detail leaked to client: %q", msg)
+	}
+	logOut := stderr.String()
+	for _, want := range []string{"tool worker panic", "unifi_device_health", "synthetic-worker-panic-sentinel", "stack"} {
+		if !strings.Contains(logOut, want) {
+			t.Errorf("stderr log missing %q: %s", want, logOut)
+		}
+	}
+
+	api.panicOnDetail = false
+	res2, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "unifi_device_health"})
+	if err != nil {
+		t.Fatalf("second CallTool failed: %v", err)
+	}
+	_ = decodeEnvelope(t, res2)
+}
