@@ -1,6 +1,6 @@
 # Operational Runbooks
 
-Day-2 rotation, recovery, and triage procedures for split-privilege Mode 2 deployments of `unifi-agent-mcp` and `unifi-firewall-executor` (see [deployment.md](deployment.md) and [architecture.md](architecture.md)).
+Day-2 rotation, recovery, and triage procedures for `unifi-agent-mcp` and `unifi-firewall-executor` v1 (Go static binaries; see [deployment.md](deployment.md) and [architecture.md](architecture.md)).
 
 All paths, hostnames (`controller.example.test`, `broker.example.test`), and IP addresses (`198.51.100.*`, `203.0.113.*`) below are synthetic placeholders. Substitute your host's configured values.
 
@@ -8,7 +8,7 @@ All paths, hostnames (`controller.example.test`, `broker.example.test`), and IP 
 
 ## 1. Rotate the Controller Leaf Certificate Pin (`UNIFI_NETWORK_PINNED_CERT_FILE`)
 
-> **Important constraint (v0.5.1):** `network_api.py` requires **exactly one** `-----BEGIN CERTIFICATE-----` block in `UNIFI_NETWORK_PINNED_CERT_FILE`. Putting both old and new leaf certificates in the same file causes immediate startup/request failure with `UNIFI_TLS_FAILED`.
+> **Important constraint:** Both `unifi-agent-mcp` and `unifi-firewall-executor` require **exactly one** unexpired `-----BEGIN CERTIFICATE-----` block in `UNIFI_NETWORK_PINNED_CERT_FILE`. Putting both old and new leaf certificates in the same file causes startup failure (exit code `2`) with `UNIFI_TLS_FAILED`.
 
 Because UniFi serves one active leaf certificate at a time, plan a short, controlled swap window (typically < 10 seconds of failed polls, zero dropped requests because approved broker requests remain queued for their `90` s pickup window):
 
@@ -28,7 +28,7 @@ Because UniFi serves one active leaf certificate at a time, plan a short, contro
    sudo cp -p /etc/unifi-agent-mcp/controller-cert.pem /etc/unifi-agent-mcp/controller-cert.pem.prev
    ```
 
-4. Ensure no broker requests are actively executing (`unifi_firewall_request_status` or recent `unifi.executor.outcome` journal entries).
+4. Ensure no broker requests are actively executing (`unifi_firewall_request_status`, `unifi_firewall_list_requests` if supported by your broker, or recent `unifi.executor.outcome` journal entries).
 
 ### Switchover
 
@@ -71,7 +71,7 @@ sudo systemctl restart unifi-firewall-mcp.service unifi-firewall-executor.servic
 
 ## 2. Rotate Viewer and Site-Admin Write API Keys
 
-Remember: **never** set both `UNIFI_NETWORK_API_KEY` and `UNIFI_NETWORK_API_KEY_FILE` (or `WRITE_KEY` and `WRITE_KEY_FILE`) at the same time — startup fails with exit code `2`.
+Remember: **never** set both `UNIFI_NETWORK_API_KEY` and `UNIFI_NETWORK_API_KEY_FILE` (or `UNIFI_NETWORK_WRITE_KEY` and `UNIFI_NETWORK_WRITE_KEY_FILE`) at the same time — startup fails with exit code `2`.
 
 ### Rotate Viewer Key (`viewer.key`, `unifi-firewall-mcp`)
 
@@ -116,12 +116,12 @@ Restore `*.prev` over the active key file and restart only the affected service 
    - Restart the affected service (`unifi-firewall-mcp.service` or `unifi-firewall-executor.service`).
 3. Verify:
    - For MCP: call `unifi_firewall_request_status` on a known UUID (confirm no `UNIFI_BROKER_CONFIG`, `UNIFI_BROKER_REFUSED`, or `UNIFI_BROKER_UNAVAILABLE`).
-   - For executor: check `journalctl -u unifi-firewall-executor.service` shows clean poll passes without `UNIFI_BROKER_REFUSED` / `UNIFI_BROKER_UNAVAILABLE`.
+   - For executor: check `journalctl -u unifi-firewall-executor.service` shows clean poll passes (`unifi.executor.broker` `state: "reachable"`) without `UNIFI_BROKER_REFUSED` / `UNIFI_BROKER_UNAVAILABLE`.
 4. If rotating the broker server CA (`UNIFI_BROKER_CA_FILE`), bundle **both** old and new CA certificates in `/etc/unifi-agent-mcp/broker-ca.pem` (`0644`) before swapping the broker's server cert, then prune the old CA after all clients restart.
 
 ### Ed25519 Signing Public Key (`UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE`)
 
-> **Important constraint:** `executor.py` loads a single OpenSSH Ed25519 public key from `UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE` (must begin with `ssh-ed25519`).
+> **Important constraint:** `unifi-firewall-executor` loads a single OpenSSH Ed25519 public key from `UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE` (must begin with `ssh-ed25519`).
 
 1. Drain/finish any approved requests signed by the old broker key (grants expire within `<= 90` s).
 2. Stop `unifi-firewall-executor.service` temporarily during the key cutover so it does not claim grants signed with a mismatched key.
@@ -141,29 +141,39 @@ Restore `*.prev` files (and broker signing key if swapped) and restart the affec
 
 ---
 
-## 4. Executor Recovery After `uncertain` (`UNIFI_READBACK_UNVERIFIED`)
+## 4. Executor Recovery After `uncertain` (`UNIFI_READBACK_UNVERIFIED`) or One-Shot Exit Code `1`
 
 > **NEVER blindly re-submit a request that returned `uncertain` / `UNIFI_READBACK_UNVERIFIED`.**
 > A lost HTTP response, controller timeout, or temporary read-back failure can follow a write that **already succeeded** on the controller. Blindly replaying a `create` creates duplicate rules; replaying an `update` or `reorder` can collide with partial state.
 
+### One-Shot Exit Codes (`#56`) and Structured Error Logs
+
+When `unifi-firewall-executor` runs **without** `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS`:
+
+- Exit `0`: queue empty, or every request finished `succeeded` or `refused` with no errors.
+- Exit `1`: broker unreachable, per-request error (`claim`/`grant`/`recovery`/`report`), or any request finished `failed` or `uncertain` in `execute` or `reconcile`. Remaining items in the bounded queue are still drained before exit.
+- Exit `2`: startup configuration error (`<CODE>: <SETTING_NAME>: <reason>` on `stderr`).
+
+On any broker or per-request failure, `unifi-firewall-executor` emits a single-line JSON `unifi.executor.error` record on `stderr` with `level: "error"`, `code`, optional `http_status`, and optional `request_id`.
+
 ### Step 1: Gather Evidence (Read-Only)
 
 1. Check the broker status via `unifi_firewall_request_status(request_id)` — record `status`, `execution_state`, `result.state`, `result.code`, and `observed_policy_id` / `observed_list_id`.
-2. Inspect the executor's non-secret structured JSON log:
+2. Inspect the executor's non-secret structured JSON logs:
 
    ```sh
-   sudo journalctl -u unifi-firewall-executor.service | grep 'unifi.executor.outcome' | grep '<request-id>'
+   sudo journalctl -u unifi-firewall-executor.service | grep -E 'unifi\.executor\.(outcome|error|broker)' | grep '<request-id>'
    ```
 
-   Note `phase` (`execute` vs `reconcile`), `operation`, and whether an `observed_policy_id` or `observed_list_id` was recorded.
+   Note `level`, `phase` (`execute` vs `reconcile`), `operation`, and whether an `observed_policy_id` or `observed_list_id` was recorded. For broker-level failures without a `request_id`, drop the final `grep`.
 
 ### Step 2: Inspect Live Controller State (Read-Only)
 
 - **Policy `create` / `update` / `delete`:** call `unifi_firewall_policies(source_zone_id=..., destination_zone_id=...)` and check both the policy fields and `site.ordering`.
-  - Pay special attention to `reportFlowEnabled` (controller defaults omitted/cleared values to `true`) and whether the controller appended any unsupported field.
+  - Pay special attention to `reportFlowEnabled` (controller defaults omitted/cleared values to `true`) and whether the controller appended any unexpected field.
   - For a `create` whose write response was lost (`observed_policy_id` is `null`), search the zone pair by `name` + `description` + selectors to confirm whether the disabled rule was created.
 - **Policy `reorder`:** compare `site.ordering.beforeSystemDefined` and `afterSystemDefined` against the proposed order.
-- **Traffic matching list `traffic_list_*`:** inspect `traffic_matching_lists` returned by `unifi_firewall_policies` (or **planned** `unifi_traffic_matching_lists`) and match by `observed_list_id` or `name` + `type` + `items`.
+- **Traffic matching list `traffic_list_*`:** call `unifi_traffic_matching_lists(site_id=...)` and match by `observed_list_id` or `name` + `type` + `items`.
 
 ### Step 3: Decide Action
 
@@ -174,7 +184,7 @@ Restore `*.prev` files (and broker signing key if swapped) and restart the affec
 | Rule/list was created **twice** or left partially wrong | Keep the intended disabled rule or submit a single fresh `delete`/`update` approval request against the exact unwanted UUID. |
 | Reorder left unexpected sequence | Stop other zone-pair changes, inspect all rules, and submit one fresh `reorder` request from the exact live order. |
 
-Note that `unifi-firewall-executor`'s automatic `reconcile()` loop (fed by `recover_ids`) **never** sends a second write; it only calls `read_back()` to resolve consumed claims.
+Note that `unifi-firewall-executor`'s automatic reconciliation loop (fed by `recover_ids`) **never** sends a second write; it only calls read-back to resolve consumed claims.
 
 ---
 
@@ -182,12 +192,12 @@ Note that `unifi-firewall-executor`'s automatic `reconcile()` loop (fed by `reco
 
 ### `UNIFI_POLICY_CHANGED`
 
-**Meaning:** Zero writes were sent. Between the MCP preview and the executor's pre-write `recheck()`, one of the following changed on the controller:
+**Meaning:** Zero writes were sent. Between preview and pre-write re-check, one of the following changed on the controller:
 
-- The target rule body (`current != proposal.before`).
-- The target rule's zone pair.
-- The zone pair's user-defined ordering (`beforeSystemDefined` / `afterSystemDefined`).
-- The target traffic matching list (`traffic_list != proposal.before`).
+- The target rule body drifted from the approved snapshot.
+- The target rule's zone pair changed.
+- The zone pair's user-defined ordering (`beforeSystemDefined` / `afterSystemDefined`) changed.
+- The target traffic matching list drifted from the approved snapshot.
 
 **Common causes:**
 
@@ -203,12 +213,12 @@ Note that `unifi-firewall-executor`'s automatic `reconcile()` loop (fed by `reco
 
 ### `UNIFI_SCAN_INCOMPLETE`
 
-**Meaning:** Zero writes were sent. A traffic-matching-list `update` or `delete` could not prove it inspected **every** firewall policy of the site (`traffic_lists.scan_references()`).
+**Meaning:** Zero writes were sent. A traffic-matching-list `update` or `delete` could not prove it inspected **every** firewall policy of the site (`internal/policy/traffic_list.go`).
 
 **Common causes (check which detail followed the colon):**
 
 - Underlying API error (`UNIFI_UPSTREAM_UNAVAILABLE`, `UNIFI_RATE_LIMITED`, `UNIFI_AUTH_FAILED`, `UNIFI_RESPONSE_INVALID`).
-- `totalCount` missing, non-integer, negative, `> 2,000` (`MAX_ITEMS_PER_FAMILY`), or changed mid-scan (a policy was created or deleted while paging).
+- `totalCount` missing, non-integer, negative, `> 2,000`, or changed mid-scan (a policy was created or deleted while paging).
 - A page returned a malformed policy without a string `id`.
 - A policy `id` appeared on two different pages (controller pagination drift during concurrent edits).
 - Fetched count did not equal `totalCount`.
@@ -217,30 +227,40 @@ Note that `unifi-firewall-executor`'s automatic `reconcile()` loop (fed by `reco
 
 1. Pause concurrent policy edits/creates in that site.
 2. Check controller health and rate limits (see Runbook 6 below).
-3. If the site genuinely holds `> 2,000` firewall policies, the scan cannot complete under the current `MAX_ITEMS_PER_FAMILY = 2,000` bound; perform the change carefully in the UniFi Web UI or prune obsolete rules first.
+3. If the site genuinely holds `> 2,000` firewall policies, the scan cannot complete under the current `2,000`-item bound; perform the change carefully in the UniFi Web UI or prune obsolete rules first.
 4. Otherwise, wait for the transient condition to clear and resubmit the request so a fresh, complete scan runs.
 
 ---
 
-## 6. Rate-Limit Triage & Safe Rollback
+## 6. Rate-Limit Triage, Mode 3 Audit Review & Safe Rollback
 
 ### Identifying Which Layer Returned HTTP `429`
 
 | Error Code | Source | Default Limits |
 | --- | --- | --- |
 | `UNIFI_RATE_LIMITED` | **UniFi Controller** (`UNIFI_NETWORK_URL`) returned HTTP `429` | Controller-defined per API key / endpoint |
-| `UNIFI_BROKER_UNAVAILABLE` *(v0.5.1)*<br>`UNIFI_BROKER_RATE_LIMITED` *(planned Go v1, `#48`)* | **`privilege-broker`** (`UNIFI_BROKER_URL`) returned HTTP `429` | `60/min` on request/status/recovery/claim/result routes; `120/min` on `GET /v1/unifi/work`; **max `10` undecided requests** per mTLS identity |
+| `UNIFI_BROKER_RATE_LIMITED` | **`privilege-broker`** (`UNIFI_BROKER_URL`) returned HTTP `429` (no response body read or echoed) | `60/min` on request/status/recovery/claim/result routes; `120/min` on `GET /v1/unifi/work`; **max `10` undecided requests** per mTLS identity |
 
 ### Triage Steps
 
 1. **Controller `UNIFI_RATE_LIMITED`:**
-   - Stop rapid MCP inspection loops and avoid polling `unifi_trace_endpoint` (it fetches sites, networks, devices, zones, clients, policies, and traffic lists).
+   - Stop rapid MCP inspection loops and avoid polling `unifi_trace_endpoint` (it reads sites, networks, devices, zones, clients, policies, traffic lists, ACL rules, and top client details).
    - If the executor is polling aggressively, raise `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` (up to `60` s) in `unifi-firewall-executor.service` and restart.
    - Wait for the controller's rate-limit window to reset before retrying a single `unifi_config_map` call.
-2. **Broker HTTP `429`:**
+2. **Broker `UNIFI_BROKER_RATE_LIMITED`:**
    - Check how many pending requests are waiting for operator approval (`status: "pending"`). Once an identity holds `10` undecided requests, new `POST /v1/unifi/requests` calls return HTTP `429` until approvals, denials, or `300` s expiries clear slots.
    - Ensure only one `unifi-firewall-executor` instance polls with the same executor mTLS identity.
    - Check `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` is `>= 1` (recommended `5`–`15` s; `120/min` allows at most 2 work polls/second).
+
+### Mode 3 Direct Audit Review (`unifi.direct.outcome`)
+
+If an operator temporarily enables Mode 3 (`--unsafe-direct-writes` + `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`), review every direct mutation attempt in `stderr` logs:
+
+```sh
+sudo journalctl -u unifi-agent-mcp.service | grep 'unifi.direct.outcome'
+```
+
+Each JSON record reports `timestamp`, `level` (`info` / `warning` / `error`), `operation`, `state` (`succeeded` / `refused` / `uncertain`), `code`, `unscoped`, sanitized `reason` (when valid), and optional `target_id` / `observed_policy_id` / `observed_list_id`. Treat any `state: "uncertain"` record with the same read-only live-state inspection steps as Runbook 4 — do not blindly retry the `*_direct` call.
 
 ### Safe Rollback Procedures
 
