@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -160,6 +161,29 @@ func TestScopeEnforcementModesAndOrder(t *testing.T) {
 	}
 	if err := policy.ValidateReorder(lowerCur, upperCur); err == nil {
 		t.Fatal("case-only UUID reorder must be refused as unchanged")
+	}
+}
+
+func TestExampleScopeFileParses(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/examples/scope.json")
+	if err != nil {
+		t.Fatalf("read docs/examples/scope.json: %v", err)
+	}
+	scope, err := policy.ParseScope(raw)
+	if err != nil {
+		t.Fatalf("parse docs/examples/scope.json: %v", err)
+	}
+	if len(scope.Targets) == 0 {
+		t.Fatal("docs/examples/scope.json must define at least one target")
+	}
+	if len(scope.ProtectedPolicyIDs) == 0 {
+		t.Fatal("docs/examples/scope.json must define at least one protected_policy_id")
+	}
+	if !scope.AllowReorder {
+		t.Fatal("docs/examples/scope.json must set allow_reorder to true")
+	}
+	if len(scope.TrafficListSites) == 0 {
+		t.Fatal("docs/examples/scope.json must define at least one traffic_list_site")
 	}
 }
 

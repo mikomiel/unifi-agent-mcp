@@ -4,7 +4,7 @@ Build a portable UniFi Network MCP under Apache-2.0. Use GitHub pull requests ag
 
 ## Checks
 
-Run these checks from the repository root before a public push. They require Python 3.12 and Gitleaks.
+Run these checks from the repository root before a public push. They require the Go version in `go.mod`, Python 3.12, and Gitleaks.
 
 ```sh
 python3 scripts/check_estate_identifiers.py
@@ -13,11 +13,24 @@ gitleaks git --redact=100 --no-banner --log-opts='--all' .
 git log --all --format=%B | gitleaks stdin --redact=100 --no-banner
 ```
 
-Run the package checks declared in [CI](.github/workflows/ci.yml) when a package manifest is present.
+Run the Go v1 checks declared in [CI](.github/workflows/ci.yml):
+
+```sh
+go mod tidy -diff
+go mod verify
+gofmt -l .
+go vet ./...
+go test -race -shuffle=on -timeout 120s ./...
+python3 tests/contract/runner.py \
+  --server-cmd /path/to/unifi-agent-mcp \
+  --executor-cmd /path/to/unifi-firewall-executor
+ruff check .
+python -m pytest -q --strict-config --strict-markers tests
+```
 
 ## Project boundaries
 
-Use the UniFi Network Integration API. Read-only mode is the default. Approval mode submits typed proposals for user-defined firewall rules to the broker. Give the trusted executor sole access to the UniFi write credential.
+Use the UniFi Network Integration API. Mode 1 (read-only) is the default. Mode 2 (recommended broker-gated writes) submits typed proposals for user-defined firewall rules and traffic matching lists to the broker, giving the trusted executor sole access to the UniFi write credential. Mode 3 (`--unsafe-direct-writes`, requiring `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`) is opt-in and non-default for direct writes without a broker.
 
 Keep credentials and deployment configuration outside the package. Use synthetic fixtures. Scan the full public commit range for private identifiers and secrets, including messages and generated files.
 

@@ -1,16 +1,17 @@
 # UniFi Agent MCP
 
-UniFi Agent MCP lets agents inspect UniFi Network sites and firewall policies through the Model Context Protocol.
+**Static Go MCP server for UniFi Network** (~10 MiB idle RSS, ~3–4 ms startup, zero Python runtime overhead) with 9 read-only UniFi v11 diagnostic tools and guarded firewall and traffic matching list management.
+Starts read-only by default, with opt-in passkey 2FA approvals via [privilege-broker](https://github.com/mikomiel/privilege-broker) and an opt-in `--unsafe-direct-writes` ("YOLO") mode for disposable labs.
 
-The service starts in read-only mode. An opt-in approval mode lets authorized callers request changes to user-defined firewall rules, to the order of those rules in a zone pair, and to traffic matching lists. An operator approves the exact proposed change before a dedicated executor applies it and reads back the result. [Privilege Broker](https://github.com/mikomiel/privilege-broker)
+| Mode | Tools | Credential in MCP | Best For | Approval |
+| --- | --- | --- | --- | --- |
+| **Mode 1: Read-Only** *(default)* | 9 diagnostic | Viewer API key | Safe inspection, audits, tracing | None needed (no write tools) |
+| **Mode 2: Passkey 2FA** *(recommended for writes)* | 18 (9 read + 9 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.4.0+` |
+| **Mode 3: Unsafe Direct ("YOLO")** *(not recommended)* | 16 (9 read + 7 `*_direct`) | Site Admin write key | Disposable labs / single-operator opt-in | None (double opt-in + hard blocks + audit log) |
 
-The integration targets the UniFi Network Integration API. Find the API reference for your installed version under **UniFi Network → Integrations**. [Ubiquiti's API guide](https://help.ui.com/hc/en-us/articles/30076656117655-Getting-Started-with-the-Official-UniFi-API)
+## Quick Start (30 seconds)
 
-## Install
-
-The package is on [PyPI](https://pypi.org/project/unifi-agent-mcp/) and needs
-Python 3.12 or later. With [uv](https://docs.astral.sh/uv/), an MCP client can
-start the server without a separate installation:
+Read-only mode needs only your controller's Integration API URL and a **Viewer** API key. With [uv](https://docs.astral.sh/uv/), add this to your MCP client config:
 
 ```json
 {
@@ -27,11 +28,25 @@ start the server without a separate installation:
 }
 ```
 
-For a permanent installation of both commands, run
-`uv tool install unifi-agent-mcp` or `pipx install unifi-agent-mcp`.
+The integration targets the official UniFi Network Integration API — see **UniFi Network → Integrations** on your controller or [Ubiquiti's API guide](https://help.ui.com/hc/en-us/articles/30076656117655-Getting-Started-with-the-Official-UniFi-API).
 
-Each [GitHub release](https://github.com/mikomiel/unifi-agent-mcp/releases) has
-the same files as PyPI, with `SHA256SUMS` and a build attestation:
+## Install
+
+UniFi Agent MCP v1 ships static Go binaries (`unifi-agent-mcp` and `unifi-firewall-executor`) inside four platform wheels on [PyPI](https://pypi.org/project/unifi-agent-mcp/):
+
+- `linux/amd64` (`manylinux_2_17_x86_64.musllinux_1_2_x86_64`)
+- `linux/arm64` (`manylinux_2_17_aarch64.musllinux_1_2_aarch64`)
+- `darwin/amd64` (`macosx_13_0_x86_64`)
+- `darwin/arm64` (`macosx_13_0_arm64`)
+
+There is no Python runtime overhead when running either binary. Use `uvx unifi-agent-mcp` as above, or install both binaries permanently with `uv tool install unifi-agent-mcp` or `pipx install unifi-agent-mcp`.
+
+Measured Linux `amd64` footprint (PR `#80`):
+
+- Cold start: `3.43 ms` median (`unifi-agent-mcp --version`), `2.94 ms` median (`unifi-firewall-executor --version`), `4.22 ms` median (`stdio` `initialize` + `tools/list`).
+- Memory: `10.73 MiB` idle RSS (`13.19 MiB` peak) on `stdio`, `10.59 MiB` idle RSS (`12.96 MiB` peak) on HTTP, and `9.50 MiB` idle/peak RSS for `unifi-firewall-executor` after its first poll.
+
+Each [GitHub release](https://github.com/mikomiel/unifi-agent-mcp/releases) publishes the same four platform wheels as PyPI, with `SHA256SUMS` and build attestations:
 
 ```sh
 gh release download --repo mikomiel/unifi-agent-mcp --pattern '*.whl'
@@ -40,48 +55,36 @@ gh attestation verify unifi_agent_mcp-*.whl --repo mikomiel/unifi-agent-mcp
 
 ## Configure
 
-Configure `UNIFI_NETWORK_URL` with
-the controller's HTTPS Integration API base, such as
-`https://controller.example.test/proxy/network/integration`. Provide the
-inspection key through `UNIFI_NETWORK_API_KEY` or `UNIFI_NETWORK_API_KEY_FILE`
-(never both) in the MCP launch environment.
-TLS uses the system trust store by default. Set `UNIFI_NETWORK_PINNED_CERT_FILE`
-to the verified controller leaf certificate for a self-signed deployment.
-Set `UNIFI_NETWORK_TIMEOUT_SECONDS` to a value from 1 to 60 seconds per
-controller call. The default is 10 seconds.
+Configure `UNIFI_NETWORK_URL` with the controller's HTTPS Integration API base, such as `https://controller.example.test/proxy/network/integration`. Provide the inspection key through `UNIFI_NETWORK_API_KEY` or `UNIFI_NETWORK_API_KEY_FILE` (never both) in the MCP launch environment.
 
-The `unifi-agent-mcp` command serves MCP over stdio by default (or set
-`UNIFI_MCP_TRANSPORT` to `streamable-http`, `http`, or `sse` on a loopback
-host, or on a wider host with `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`). Read-only
-mode refuses `UNIFI_MCP_READ_TOKEN*` or `UNIFI_MCP_REQUEST_TOKEN*` variables at
-startup. Over HTTP transports, `GET /health` responds `200` with
-`{"status": "ok", "service": "unifi-agent-mcp"}` without authentication, and
-`systemd` `sd_notify` emits `READY=1` after the socket binds, periodic
-`WATCHDOG=1` heartbeats when `WatchdogSec` is configured, and `STOPPING=1` on
-shutdown. The default mode exposes configuration, active clients, firewall
-policy inspection (including `site["ordering"]` when both `source_zone_id` and
-`destination_zone_id` are supplied), and endpoint tracing.
-[Firewall management for the first release](https://github.com/mikomiel/unifi-agent-mcp/issues/3)
+TLS uses the system trust store by default. Set `UNIFI_NETWORK_PINNED_CERT_FILE` to a single verified controller leaf certificate PEM for a self-signed deployment. Set `UNIFI_NETWORK_TIMEOUT_SECONDS` to an integer from `1` to `60` seconds per controller call (default `10`). Startup configuration errors exit with code `2` and identify the offending setting without echoing secret or input values (`<CODE>: <SETTING_NAME>: <reason>`).
 
-## Enable firewall requests
+`unifi-agent-mcp` serves MCP over `stdio` by default (or set `UNIFI_MCP_TRANSPORT` to `streamable-http`, `http`, or `sse` on a loopback host, or on a non-loopback host with `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`). Read-only mode refuses `UNIFI_MCP_READ_TOKEN*`, `UNIFI_MCP_REQUEST_TOKEN*`, and `UNIFI_NETWORK_WRITE_KEY*` variables at startup. Over HTTP transports, `GET /health` responds `200` with `{"status": "ok", "service": "unifi-agent-mcp"}` without authentication, and `systemd` `sd_notify` emits `READY=1` after bind, periodic `WATCHDOG=1` heartbeats when `WatchdogSec` is configured, and `STOPPING=1` on shutdown.
 
-Set `UNIFI_FIREWALL_SCOPE_FILE` to a JSON file that names what the
-service and the executor may change. It needs a non-empty `targets`
-array, a non-empty `traffic_list_sites` array, or both. Each target names
-`site_id`, `source_zone`, and `destination_zone` UUIDs. Admit only
-intended data zone pairs. Keep gateway management pairs outside the
-configured targets. The other fields are optional:
+## Read-only diagnostic tools (Mode 1, default)
 
-- `protected_policy_ids`: UUIDs of rules that no request may edit,
-  delete, or move.
-- `allow_reorder`: `true` lets a request set the order of the
-  user-defined rules in each target zone pair. It needs `targets`. The
-  default is `false`.
-- `traffic_list_sites`: UUIDs of the sites where a request may create,
-  update, and delete traffic matching lists.
-- `traffic_list_exceptions`: an object that maps a traffic matching list
-  UUID to an array of rule UUIDs. An update of that list may reach those
-  rules even when they are protected or outside the targets.
+When `UNIFI_FIREWALL_SCOPE_FILE` is unset, `unifi-agent-mcp` registers 9 curated read-only diagnostic tools. Every tool carries MCP `ToolAnnotations` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true`):
+
+| Tool | Purpose |
+| --- | --- |
+| `unifi_config_map` | Map sites, networks, zones, devices, uplinks, and port state. |
+| `unifi_active_clients` | List active clients with inferred network/zone attachment and pagination. |
+| `unifi_firewall_policies` | List firewall policies, zones, ordering (`site.ordering` when both zone IDs are passed), and resolved selectors. |
+| `unifi_trace_endpoint` | Single-pass trace of active endpoints across devices, networks, client details, firewall policies, and switch ACL rules. |
+| `unifi_traffic_matching_lists` | List site traffic matching lists with optional type filter and reverse firewall policy references. |
+| `unifi_device_health` | Inspect device state, PoE port telemetry, and latest controller statistics (`uptime_seconds`, CPU/memory/load, heartbeat, uplink rates). |
+| `unifi_wan_vpn_status` | Summarize WAN links, VPN servers, and site-to-site VPN tunnels without secrets. |
+| `unifi_wifi_and_dns` | Inspect Wi-Fi broadcasts, DNS policies, and RADIUS profile metadata without secrets. |
+| `unifi_audit_firewall` | Static read-only audit of firewall policies, zones, traffic matching lists, and ACL rule presence. |
+
+## Enable firewall requests (Mode 2, recommended for writes)
+
+Set `UNIFI_FIREWALL_SCOPE_FILE` to a JSON file that names what the service and executor may change. It needs a non-empty `targets` array, a non-empty `traffic_list_sites` array, or both. Each target names `site_id`, `source_zone`, and `destination_zone` UUIDs. Admit only intended data zone pairs and keep gateway management pairs outside `targets`. Optional fields:
+
+- `protected_policy_ids`: UUIDs of rules that no request may edit, delete, or move.
+- `allow_reorder`: `true` lets a request set the order of user-defined rules in each target zone pair. Requires `targets`. Default is `false`.
+- `traffic_list_sites`: UUIDs of sites where requests may create, update, and delete traffic matching lists.
+- `traffic_list_exceptions`: object mapping a traffic matching list UUID to an array of rule UUIDs. Updating that list may affect those rules even when they are protected or outside `targets`.
 
 ```json
 {
@@ -103,127 +106,96 @@ configured targets. The other fields are optional:
 }
 ```
 
-Provide distinct, high-entropy `UNIFI_MCP_READ_TOKEN` and
-`UNIFI_MCP_REQUEST_TOKEN` values (or `UNIFI_MCP_READ_TOKEN_FILE` and
-`UNIFI_MCP_REQUEST_TOKEN_FILE`, never both). By default, the enabled MCP binds
-loopback on `UNIFI_MCP_PORT` (default 8080) over `streamable-http` (or `sse` /
-`http` via `UNIFI_MCP_TRANSPORT`) and requires a TLS frontend for remote
-clients. The request token can submit and inspect operator-approved
-requests on the shared MCP. The read token grants inspection.
+Provide distinct, high-entropy `UNIFI_MCP_READ_TOKEN` and `UNIFI_MCP_REQUEST_TOKEN` values (or `UNIFI_MCP_READ_TOKEN_FILE` and `UNIFI_MCP_REQUEST_TOKEN_FILE`, never both), each at least 32 characters. By default, Mode 2 binds loopback on `UNIFI_MCP_PORT` (default `8080`) over `streamable-http` (or `sse` / `http` via `UNIFI_MCP_TRANSPORT`) and requires a TLS frontend for remote clients. The request token grants all 18 tools (9 diagnostic + 9 approval/status/list); the read token grants the 9 diagnostic tools.
 
-A dedicated endpoint can serve the approval tools without MCP bearer tokens by
-setting `UNIFI_MCP_ISOLATED_APPROVAL=1` on the `unifi-agent-mcp` CLI (or calling
-`create_server(..., approval=..., isolated_approval=True)` in Python). The
-CLI refuses `UNIFI_MCP_ISOLATED_APPROVAL=1` if any `UNIFI_MCP_*_TOKEN*`
-variable is set, or if `UNIFI_MCP_HOST` is non-loopback without an explicit
-`UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. The tools then carry no scope check, so
-the deployer's transport or host firewall admission must restrict that endpoint
-to approved requesters. See the [deployment guide](https://github.com/mikomiel/unifi-agent-mcp/blob/main/docs/deployment.md) and
-blank templates in [examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
+A dedicated endpoint can serve the approval tools without MCP bearer tokens by setting `UNIFI_MCP_ISOLATED_APPROVAL=1` on `unifi-agent-mcp`. The CLI refuses `UNIFI_MCP_ISOLATED_APPROVAL=1` if any `UNIFI_MCP_*_TOKEN*` variable is set, or if `UNIFI_MCP_HOST` is non-loopback without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. Restrict that endpoint with transport or host firewall admission. See the [deployment guide](docs/deployment.md), [architecture guide](docs/architecture.md), and blank templates in [examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
 
-Configure `UNIFI_BROKER_URL`, `UNIFI_BROKER_CLIENT_CERT_FILE`,
-`UNIFI_BROKER_CLIENT_KEY_FILE`, and the optional `UNIFI_BROKER_CA_FILE`
-for the caller's broker mTLS identity. Requests return a broker approval
-link and request ID. The status tool reports approval and verified
-execution separately. Use [privilege-broker](https://github.com/mikomiel/privilege-broker)
-0.4.0 or later, which implements the UniFi approval family with reorder
-and traffic matching list operations. The broker applies its own UniFi
-policy. Mirror `allow_reorder` and `traffic_list_sites` there, because
-the broker refuses an operation that its policy does not enable.
+Configure `UNIFI_BROKER_URL`, `UNIFI_BROKER_CLIENT_CERT_FILE`, `UNIFI_BROKER_CLIENT_KEY_FILE`, and optional `UNIFI_BROKER_CA_FILE` for the caller's broker mTLS identity. Use [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.4.0` or later and mirror `allow_reorder` and `traffic_list_sites` in the broker's UniFi policy.
 
-## Approval requests
+## Approval tools (Mode 2)
 
-Each request tool builds a typed proposal, sends it to the broker, and
-returns the request ID and the approval link. No tool writes to the
-controller, and every request must stay inside the scope file.
+Each proposal tool builds a typed proposal, submits it to the broker, and returns the request ID and approval link without writing to the controller. Proposal tools carry `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: true`; status and listing tools carry `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true`.
 
-| Tool | Request |
-| --- | --- |
-| `unifi_firewall_create_request` | Create a disabled rule. |
-| `unifi_firewall_update_request` | Replace or clear fields of a user-defined rule. |
-| `unifi_firewall_delete_request` | Delete a user-defined rule. |
-| `unifi_firewall_reorder_request` | Set the order of the user-defined rules in one zone pair. |
-| `unifi_traffic_list_create_request` | Create a traffic matching list. |
-| `unifi_traffic_list_update_request` | Replace the name and items of a list. |
-| `unifi_traffic_list_delete_request` | Delete a list that no rule references. |
-| `unifi_firewall_request_status` | Read the approval and the verified outcome. |
+| Tool | Annotations | Purpose |
+| --- | --- | --- |
+| `unifi_firewall_create_request` | `readOnly: false`, `destructive: false` | Queue creation of a disabled user-defined rule. |
+| `unifi_firewall_update_request` | `readOnly: false`, `destructive: false` | Queue replacement or clearing of fields on a user-defined rule. |
+| `unifi_firewall_delete_request` | `readOnly: false`, `destructive: false` | Queue deletion of a user-defined rule. |
+| `unifi_firewall_reorder_request` | `readOnly: false`, `destructive: false` | Queue a new user-defined rule order for one zone pair. |
+| `unifi_traffic_list_create_request` | `readOnly: false`, `destructive: false` | Queue creation of a traffic matching list. |
+| `unifi_traffic_list_update_request` | `readOnly: false`, `destructive: false` | Queue replacement of a list's name and items. |
+| `unifi_traffic_list_delete_request` | `readOnly: false`, `destructive: false` | Queue deletion of an unreferenced list. |
+| `unifi_firewall_request_status` | `readOnly: true`, `destructive: false` | Read approval and verified execution outcome for one request. |
+| `unifi_firewall_list_requests` | `readOnly: true`, `destructive: false` | List bounded non-secret approval request summaries (`GET /v1/unifi/requests`). Fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0`. |
 
-A create or an edit of a rule uses the Integration API field names:
-`name`, `description`, `action`, `source`, `destination`,
-`ipProtocolScope`, `connectionStateFilter`, `ipsecFilter`, `schedule`,
-`loggingEnabled`, and `reportFlowEnabled`. A create always starts
-disabled. An edit replaces the fields it names, clears the fields it
-lists in `clear`, and keeps the rest. When `reportFlowEnabled` is omitted
-or cleared, UniFi Network controllers that support flow reporting default
-it to `true`; set `reportFlowEnabled` to `false` to disable it. The rule profile is a closed subset
-of the API. The service refuses a selector outside it (domain, region,
-application, site-to-site tunnel, and ICMP type filters) and an edit of a
-rule that already holds one. An edit or a delete needs an unprotected
-user-defined rule in a configured zone pair.
+### Firewall policy & traffic matching list rules
 
-A reorder names the complete new order of the user-defined rules of one
-zone pair as `beforeSystemDefined` and `afterSystemDefined` arrays of rule
-UUIDs, the way the controller reports it. It must be a changed
-permutation of the current order. A protected rule keeps its array and its
-position. The executor writes the order through the ordering endpoint and
-accepts the result only when the controller reports exactly that order.
+A create or edit uses Integration API field names: `name`, `description`, `action`, `source`, `destination`, `ipProtocolScope`, `connectionStateFilter`, `ipsecFilter`, `schedule`, `loggingEnabled`, and `reportFlowEnabled`. A create always starts disabled. An edit replaces the fields it names, clears the fields listed in `clear`, and keeps the rest. When `reportFlowEnabled` is omitted or cleared, controllers that support flow reporting default it to `true`; pass `reportFlowEnabled: false` to disable it.
 
-A traffic matching list has a `name`, a `type`, and 1 to 2,000 `items`. A
-`PORTS` list takes `PORT_NUMBER` and `PORT_NUMBER_RANGE` items. An
-`IPV4_ADDRESSES` list takes `IP_ADDRESS`, `SUBNET`, and
-`IP_ADDRESS_RANGE` items. An `IPV6_ADDRESSES` list takes `IP_ADDRESS` and
-`SUBNET` items. The service canonicalizes addresses. It refuses scoped
-IPv6, a subnet with host bits, a repeated item, and a request that leaves
-the list unchanged. An update cannot change the type.
+In addition to core IP, network, MAC (source only), port, and VPN server selectors, v1 ships typed support for extended UniFi Network `10.6+` / `11.1+` selectors:
 
-A list can be shared by rules in any zone pair. The service scans every
-firewall policy of the site for references to the list when it builds the
-request, and the executor scans again just before it writes. A scan that
-fails, truncates, or returns an incomplete set of pages refuses the change
-with `UNIFI_SCAN_INCOMPLETE`. A delete is refused while any policy
-references the list. An update is refused when a system-defined, derived,
-or default-index policy references the list, or when a protected policy or
-a policy outside the configured zone pairs does. Both refusals report
-`UNIFI_TRAFFIC_LIST_REFERENCED`. With `traffic_list_exceptions`, the
-operator accepts a protected or out-of-scope rule for one list. No
-exception covers a system-defined, derived, or default-index policy. The
-scan sees only the policies that the Integration API returns, and the API
-has no conditional write, so a reference that appears after the final scan
-goes unnoticed.
+- `IPV6_IID`
+- `REGION`
+- `SITE_TO_SITE_VPN_TUNNEL`
+- `APPLICATION` and `APPLICATION_CATEGORY`
+- `DOMAIN`
+- ICMP / ICMPv6 `typenameFilter`
+- Explicit `null` `timeFilter` on schedules
 
-The broker refuses a proposal over 32 KiB of canonical JSON. An update
-carries the current list and the new one, so a list of several hundred
-items can reach the limit. The service then refuses the request with
-`UNIFI_INPUT_INVALID`, and a refusal by the broker reports
-`UNIFI_BROKER_REFUSED`.
+An edit or delete requires an unprotected `USER_DEFINED` rule in a configured zone pair and refuses default-index (`2147483647`) rules.
+
+A reorder specifies the complete new order of user-defined rules in one zone pair as `beforeSystemDefined` and `afterSystemDefined` UUID arrays. It must be a changed permutation of the current order, and protected rules must keep their array and position.
+
+A traffic matching list has a `name`, a `type`, and `1` to `2,000` `items` (`PORTS`: `PORT_NUMBER`, `PORT_NUMBER_RANGE`; `IPV4_ADDRESSES`: `IP_ADDRESS`, `SUBNET`, `IP_ADDRESS_RANGE`; `IPV6_ADDRESSES`: `IP_ADDRESS`, `SUBNET`). Addresses are canonicalized; scoped IPv6, subnets with host bits, duplicates, and no-op updates are refused. Updates cannot change `type`.
+
+Both preview and executor scan every firewall policy of the site for references to the list. An incomplete, failed, or truncated scan refuses with `UNIFI_SCAN_INCOMPLETE`. Deletes fail with `UNIFI_TRAFFIC_LIST_REFERENCED` if any policy references the list. Updates fail with `UNIFI_TRAFFIC_LIST_REFERENCED` if a `SYSTEM_DEFINED`, derived, or default-index (`2147483647`) policy references the list, or if a protected/out-of-scope policy references it without a matching `traffic_list_exceptions` entry.
+
+The broker caps canonical JSON proposals at `32 KiB`. Larger proposals fail locally with `UNIFI_INPUT_INVALID` (or `UNIFI_BROKER_REFUSED` if rejected by the broker).
+
+## Mode 3: Opt-In Unsafe Direct (`--unsafe-direct-writes`, not recommended)
+
+For disposable labs or explicit single-operator risk acceptance without passkey approval, `unifi-agent-mcp` supports direct controller writes only with **both** opt-in controls set:
+
+- CLI flag `--unsafe-direct-writes`
+- Environment variable `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`
+
+Missing either half, setting `UNIFI_BROKER_URL`, setting `UNIFI_MCP_ISOLATED_APPROVAL=1`, setting any `UNIFI_MCP_*_TOKEN*` variable, or binding non-loopback HTTP without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` fails startup with exit code `2`. By default, Mode 3 still requires `UNIFI_FIREWALL_SCOPE_FILE`. Passing `--unsafe-direct-unscoped` (with `--unsafe-direct-writes`) waives site/zone targeting; if `UNIFI_FIREWALL_SCOPE_FILE` is still supplied, `protected_policy_ids`, `allow_reorder`, and `traffic_list_exceptions` remain enforced.
+
+Mode 3 registers the 9 diagnostic tools plus 7 distinct direct mutation tools (`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`):
+
+- `unifi_firewall_create_direct`
+- `unifi_firewall_update_direct`
+- `unifi_firewall_delete_direct`
+- `unifi_firewall_reorder_direct`
+- `unifi_traffic_list_create_direct`
+- `unifi_traffic_list_update_direct`
+- `unifi_traffic_list_delete_direct`
+
+Mode 3 prints an unmistakable warning to `stderr` at startup, emits a non-secret structured JSON audit line (`unifi.direct.outcome`) on `stderr` for every attempt (including argument/policy refusals), runs one write with no replay, and performs single-pass read-back verification. Hard blocks remain enforced in every mode (including `--unsafe-direct-unscoped`): no `SYSTEM_DEFINED` or default-index (`2147483647`) rule mutations, no VLAN/network deletion, no firewall zone deletion, no device unadoption, and no secret disclosure.
 
 ## Run the trusted executor
 
-Run `unifi-firewall-executor` with its own broker mTLS identity and
-controller credentials. Set `UNIFI_BROKER_EXECUTOR_IDENTITY` to the
-registered broker identity and `UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE`
-to the pinned OpenSSH Ed25519 public key. Give only this process
-`UNIFI_NETWORK_WRITE_KEY` or `UNIFI_NETWORK_WRITE_KEY_FILE`. Supply the same
-controller URL, trust configuration, and firewall scope.
+Run `unifi-firewall-executor` with its own broker mTLS identity and controller credentials. Set `UNIFI_BROKER_EXECUTOR_IDENTITY` to the registered broker identity and `UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE` to the pinned OpenSSH Ed25519 public key. Give only this process `UNIFI_NETWORK_WRITE_KEY` or `UNIFI_NETWORK_WRITE_KEY_FILE`. Supply the same controller URL, trust configuration, and firewall scope file.
 
-By default, each invocation drains the bounded approved queue once and exits.
-Each executed or reconciled request emits one non-secret single-line JSON
-outcome record (`unifi.executor.outcome`) on `stderr`.
-Set `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` to an integer from `1` to `60`
-to run as a continuous polling daemon with `systemd` `sd_notify` readiness
-(`READY=1`), per-pass watchdog heartbeats (`WATCHDOG=1`), and clean shutdown
-(`STOPPING=1`) on `SIGTERM`/`SIGINT`. See [the deployment guide](https://github.com/mikomiel/unifi-agent-mcp/blob/main/docs/deployment.md)
-and [systemd unit examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
+By default, each invocation drains the bounded approved and recovery queues once without aborting early and exits:
 
-The executor needs privilege-broker 0.4.0 or later. It sends the header
-`X-UniFi-Executor-Capabilities: policy,reorder,traffic_list` on each work,
-claim, and recovery request. The broker lists, grants, and recovers a
-reorder or list operation only for an executor that sends it. A traffic
-matching list result carries `observed_list_id`, and a reorder result
-carries no observed ID. The executor applies only what its own scope file
-allows, so keep `allow_reorder` and `traffic_list_sites` the same as in
-the broker's UniFi policy.
+- `0`: queue empty, or every request finished `succeeded` or `refused`.
+- `1`: broker unreachable, per-request broker/claim/grant/report error, or any request finished `failed` or `uncertain` (remaining queued items are still drained).
+- `2`: configuration error (`<CODE>: <SETTING_NAME>: <reason>` on `stderr`).
 
-Use [GitHub Issues](https://github.com/mikomiel/unifi-agent-mcp/issues) for defects and feature requests. See [SECURITY.md](https://github.com/mikomiel/unifi-agent-mcp/blob/main/SECURITY.md) for private vulnerability reporting.
+Each executed or reconciled request emits one non-secret single-line JSON record (`unifi.executor.outcome`) on `stderr` containing `level` (`info`, `warning`, or `error`), `phase`, `request_id`, `operation`, `state`, `code`, and optional observed ID. Errors emit structured `unifi.executor.error` JSON records on `stderr` (`event`, `level`, `code`, optional `http_status` and `request_id`).
 
-Licensed under [Apache-2.0](https://github.com/mikomiel/unifi-agent-mcp/blob/main/LICENSE).
+Set `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` to an integer from `1` to `60` to run as a continuous polling daemon with `systemd` `sd_notify` readiness (`READY=1`), per-pass watchdog heartbeats (`WATCHDOG=1`), status updates (`STATUS=broker=...`), and clean shutdown (`STOPPING=1`) on `SIGTERM`/`SIGINT`. See [docs/deployment.md](docs/deployment.md), [docs/runbooks.md](docs/runbooks.md), and [systemd unit examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
+
+The executor needs `privilege-broker` `0.4.0` or later and sends `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list` on each work, claim, and recovery request. Traffic matching list results carry `observed_list_id`, policy results carry `observed_policy_id`, and reorder results carry no observed ID. Keep `allow_reorder` and `traffic_list_sites` synchronized with the broker's UniFi policy.
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md) — trust boundaries, Modes 1–3, protocol contracts, error codes, and measured footprint.
+- [docs/deployment.md](docs/deployment.md) — split-privilege `systemd`, mTLS, `nftables`, and canary verification guide.
+- [docs/unifi-api-reference.md](docs/unifi-api-reference.md) — tool-to-endpoint mapping, degradation rules, and controller quirks.
+- [docs/runbooks.md](docs/runbooks.md) — certificate/key rotation, `uncertain` recovery, drift/scan triage, and rollback procedures.
+
+Use [GitHub Issues](https://github.com/mikomiel/unifi-agent-mcp/issues) for defects and feature requests. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+
+Licensed under [Apache-2.0](LICENSE).
