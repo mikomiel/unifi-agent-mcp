@@ -282,8 +282,8 @@ All codes below are defined in `internal/unifi/errors.go`.
 | `UNIFI_BROKER_REFUSED` | `internal/broker` | Broker returned HTTP `400`, `401`, `403`, `404`, `409`, `413`, or `422`. |
 | `UNIFI_BROKER_RATE_LIMITED` | `internal/broker` | Broker returned HTTP `429` (rate limit or pending-request cap) without reading or echoing response bodies. |
 | `UNIFI_BROKER_UNSUPPORTED` | `internal/broker` | Broker returned HTTP `404` or `405` on `GET /v1/unifi/requests` (for example `privilege-broker 0.4.0`). |
-| `UNIFI_BROKER_UNAVAILABLE` | `internal/broker` | Broker connection/TLS/redirect error or HTTP `5xx`. |
-| `UNIFI_BROKER_INVALID` | `internal/broker` | Broker response exceeded 64 KiB, was invalid/non-object JSON, mismatched `request_id`, or had invalid `approval_url`, outcome, queue (`> 20`), request list (`> 100`), or recovery proposal. |
+| `UNIFI_BROKER_UNAVAILABLE` | `internal/broker` | Broker connection/TLS/redirect error or HTTP `5xx`. When returned after `POST /v1/unifi/requests`, the approval-request outcome is unknown (do not retry blindly; check pending requests first). |
+| `UNIFI_BROKER_INVALID` | `internal/broker` | Broker response exceeded 64 KiB, was invalid/non-object JSON, mismatched `request_id`, or had invalid `approval_url`, outcome, queue (`> 20`), request list (`> 100`), or recovery proposal. When returned after `POST /v1/unifi/requests`, the approval-request outcome is unknown (do not retry blindly; check pending requests first). |
 | `UNIFI_GRANT_REFUSED` | `internal/broker` | Invalid/missing Ed25519 signature, schema mismatch, `request_id`/`executor`/`proposal_digest` mismatch, or grant TTL outside `0 < ttl <= 90` s / not currently valid. |
 | `UNIFI_GRANT_EXPIRED` | `internal/firewall` | Grant expired between `broker.VerifyClaim` and controller write (after `Controller.Recheck`). |
 | `UNIFI_VERIFIED` | `internal/firewall` | Outcome code for `state: "succeeded"` after `Controller.ReadBack` matched approved state and exact ordering. |

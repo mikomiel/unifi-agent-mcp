@@ -26,11 +26,16 @@ const (
 
 type panicAfterWriteAPI struct {
 	panicOnPostWriteGet atomic.Bool
+	panicOnGetCall      atomic.Int32
+	getCalls            atomic.Int32
 	writeSent           atomic.Bool
 	writes              atomic.Int32
 }
 
 func (a *panicAfterWriteAPI) Get(_ context.Context, path string, _ url.Values) (map[string]any, error) {
+	if target := a.panicOnGetCall.Load(); target > 0 && a.getCalls.Add(1) == target {
+		panic("boom during recheck")
+	}
 	if a.writeSent.Load() && a.panicOnPostWriteGet.Load() {
 		panic("boom during readback")
 	}
@@ -323,8 +328,16 @@ func TestDirectCreatePanicDuringReadBackReportsUnknownOutcome(t *testing.T) {
 		t.Fatalf("text = %q, want unknown-outcome and do-not-retry guidance", text)
 	}
 
-	var sawPanic bool
+	var sawPanic, sawOutcome bool
 	for _, rec := range parseLogLines(t, stderr.String()) {
+		if rec["event"] == "unifi.direct.outcome" {
+			sawOutcome = true
+			if rec["operation"] != policy.OpCreate || rec["state"] != "uncertain" ||
+				rec["code"] != unifi.CodeReadbackUnverified || rec["observed_policy_id"] != woNewPol ||
+				rec["unscoped"] != false {
+				t.Fatalf("unexpected direct outcome audit record: %v", rec)
+			}
+		}
 		if rec["msg"] == "tool panic" {
 			sawPanic = true
 			if rec["write_attempted"] != true {
@@ -335,6 +348,9 @@ func TestDirectCreatePanicDuringReadBackReportsUnknownOutcome(t *testing.T) {
 				t.Fatalf("expected non-empty stack in panic log: %v", rec)
 			}
 		}
+	}
+	if !sawOutcome {
+		t.Fatalf("expected unifi.direct.outcome log line in stderr: %q", stderr.String())
 	}
 	if !sawPanic {
 		t.Fatalf("expected tool panic log line in stderr: %q", stderr.String())
@@ -354,5 +370,74 @@ func TestDirectCreatePanicDuringReadBackReportsUnknownOutcome(t *testing.T) {
 	}
 	if !next.IsError || !strings.HasPrefix(resultText(t, next), unifi.CodeInputInvalid+":") {
 		t.Fatalf("follow-up CallTool = %q, want %s", resultText(t, next), unifi.CodeInputInvalid)
+	}
+}
+
+func TestDirectCreatePanicBeforeSendEmitsRefusedAudit(t *testing.T) {
+	var stderr bytes.Buffer
+	api := &panicAfterWriteAPI{}
+	api.panicOnGetCall.Store(2) // GET #1 is CreatePreview.Order; GET #2 is ExecuteDirect Recheck.Order.
+	scope := &policy.PolicyScope{
+		Targets: []policy.RuleTarget{
+			{SiteID: woSite, SourceZone: woSrcZone, DestinationZone: woDstZone},
+		},
+		AllowReorder:          true,
+		TrafficListSites:      []string{woSite},
+		TrafficListExceptions: map[string]map[string]struct{}{},
+	}
+	ctrl := firewall.NewController(api, scope, policy.ScopeOptions{})
+	srv, err := NewDirectServer(&mcp.Implementation{Name: "unifi-agent-mcp", Version: "0.0.0-test"}, Backend{
+		Controller: ctrl,
+		Stderr:     &stderr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := connectInProcess(t, srv)
+
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "unifi_firewall_create_direct",
+		Arguments: map[string]any{
+			"site_id": woSite,
+			"rule": map[string]any{
+				"action":          map[string]any{"allowReturnTraffic": true, "type": "ALLOW"},
+				"destination":     map[string]any{"zoneId": woDstZone},
+				"ipProtocolScope": map[string]any{"ipVersion": "IPV4"},
+				"loggingEnabled":  false,
+				"name":            "Allow Test",
+				"source":          map[string]any{"zoneId": woSrcZone},
+			},
+			"reason": "test panic before send",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool transport error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatal("expected IsError=true when recheck panics")
+	}
+	if got := api.writes.Load(); got != 0 {
+		t.Fatalf("controller writes = %d, want 0", got)
+	}
+	if text := resultText(t, res); !strings.HasPrefix(text, unifi.CodeUpstreamUnavailable+":") {
+		t.Fatalf("text = %q, want prefix %s:", text, unifi.CodeUpstreamUnavailable)
+	}
+	var sawOutcome, sawPanic bool
+	for _, rec := range parseLogLines(t, stderr.String()) {
+		if rec["event"] == "unifi.direct.outcome" {
+			sawOutcome = true
+			if rec["state"] != "refused" || rec["code"] != unifi.CodeUpstreamUnavailable {
+				t.Fatalf("unexpected direct outcome audit record: %v", rec)
+			}
+		}
+		if rec["msg"] == "tool panic" {
+			sawPanic = true
+			if rec["write_attempted"] != false {
+				t.Fatalf("write_attempted = %v, want false", rec["write_attempted"])
+			}
+		}
+	}
+	if !sawOutcome || !sawPanic {
+		t.Fatalf("expected both unifi.direct.outcome and tool panic in stderr: %q", stderr.String())
 	}
 }

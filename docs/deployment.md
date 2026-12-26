@@ -157,6 +157,44 @@ Notes on unit types and executor modes:
   - `2`: configuration error.
 - `unifi-firewall-mcp.service` runs with `Type=notify` and `WatchdogSec=120s` (emitting `READY=1` after the HTTP socket binds, `WATCHDOG=1` heartbeats, and `STOPPING=1` on shutdown) and serves an unauthenticated `GET /health` probe returning `{"status":"ok","service":"unifi-agent-mcp"}`.
 
+### Executor Structured Logs and Sample Alerts
+
+`unifi-firewall-executor.service` emits single-line, non-secret JSON records on `stderr` and updates `systemd` status after each pass:
+
+| Event / Signal | Key Fields | Purpose |
+| --- | --- | --- |
+| `unifi.executor.broker` | `level` (`info`/`error`), `state` (`reachable`/`unreachable`), optional `code`, optional `http_status` | Emitted once on initial reachability check and on each reachable/unreachable transition. |
+| `unifi.executor.outcome` | `level` (`info`/`warning`/`error`), `phase` (`execute`/`reconcile`), `request_id`, `operation`, `state`, `code`, optional `observed_policy_id`/`observed_list_id` | One record per executed or reconciled request. |
+| `unifi.executor.error` | `level` (`error`), `code`, optional `http_status`, optional `request_id` | Emitted on broker pass or per-request failures (repeated identical pass errors are throttled to once per `60` s in daemon mode). |
+| `systemd` `STATUS=` | `broker=reachable\|unreachable last_ok=<RFC3339\|none> [last_error=<CODE>]` | Visible in `systemctl status unifi-firewall-executor.service`. |
+
+Sample alerts (adapt job/unit labels to your collector; `journald` equivalents use `journalctl -u unifi-firewall-executor.service`):
+
+1. **Sustained broker outage (no `reachable` transition after `unreachable` for >= 5 min):**
+
+   ```yaml
+   alert: UnifiExecutorBrokerUnreachable
+   expr: |
+     max_over_time(count_over_time({unit="unifi-firewall-executor.service"} |= `"event":"unifi.executor.broker"` |= `"state":"unreachable"` [5m])[5m:1m]) > 0
+     unless
+     count_over_time({unit="unifi-firewall-executor.service"} |= `"event":"unifi.executor.broker"` |= `"state":"reachable"` [5m]) > 0
+   for: 5m
+   annotations:
+     summary: "unifi-firewall-executor cannot reach privilege-broker"
+     description: "Check systemctl status unifi-firewall-executor.service for last_ok and last_error, plus the last unifi.executor.error http_status."
+   ```
+
+2. **Uncertain execution outcome (requires read-only live reconciliation, never blind retry):**
+
+   ```yaml
+   alert: UnifiExecutorOutcomeUncertain
+   expr: |
+     count_over_time({unit="unifi-firewall-executor.service"} |= `"event":"unifi.executor.outcome"` |= `"state":"uncertain"` [5m]) > 0
+   annotations:
+     summary: "unifi-firewall-executor recorded an uncertain outcome (UNIFI_READBACK_UNVERIFIED)"
+     description: "Follow docs/runbooks.md section 4 to inspect live controller state before submitting a new proposal."
+   ```
+
 ## Step 7: Smoke-Test and Canary Verification
 
 1. Connect an MCP client using [`docs/examples/mcp-client.json`](examples/mcp-client.json) and call `unifi_config_map` and `unifi_firewall_policies`. Replace `203.0.113.10` with the MCP server host IP (and ensure the client host IP is admitted in `admitted_clients_v4`); for local `unifi-readonly` `stdio` inspection, supply a Viewer API key readable by the client user (or `UNIFI_NETWORK_API_KEY_FILE` pointing to a client-readable file, never a `root:root 0600` server secret).
