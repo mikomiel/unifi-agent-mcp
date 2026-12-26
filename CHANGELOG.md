@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.1](https://github.com/mikomiel/unifi-agent-mcp/compare/v1.0.0...v1.0.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **unifi:** recover panics inside FetchConcurrent workers ([#86](https://github.com/mikomiel/unifi-agent-mcp/issues/86)) ([a468cb7](https://github.com/mikomiel/unifi-agent-mcp/commit/a468cb7b85972272498038bed42cad7defc32cc7))
+* **writes:** distinguish unknown write outcomes after dispatch ([#85](https://github.com/mikomiel/unifi-agent-mcp/issues/85)) ([6da6aa5](https://github.com/mikomiel/unifi-agent-mcp/commit/6da6aa51acca03e99428d5a041834510e7da434f))
+* **writes:** preserve broker HTTP status, Mode 3 panic audit, and ops docs ([#89](https://github.com/mikomiel/unifi-agent-mcp/issues/89)) ([f0daa69](https://github.com/mikomiel/unifi-agent-mcp/commit/f0daa69faea9240e24bde12433b7ad39ef5e3247))
+
 ## [1.0.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.5.1...v1.0.0) (2026-12-26)
 
 
