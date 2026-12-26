@@ -1,0 +1,427 @@
+{
+  "cases": [
+    {
+      "id": "direct:scoped-tool-list-and-annotations",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "expect_startup_stderr_contains": [
+        "WARNING: UNSAFE DIRECT MODE (SCOPED): direct firewall and traffic-list writes bypass passkey approval and are not recommended; UNIFI_FIREWALL_SCOPE_FILE is loaded."
+      ],
+      "expect_tools": {
+        "$exact": [
+          "unifi_active_clients",
+          "unifi_audit_firewall",
+          "unifi_config_map",
+          "unifi_device_health",
+          "unifi_firewall_create_direct",
+          "unifi_firewall_delete_direct",
+          "unifi_firewall_policies",
+          "unifi_firewall_reorder_direct",
+          "unifi_firewall_update_direct",
+          "unifi_trace_endpoint",
+          "unifi_traffic_list_create_direct",
+          "unifi_traffic_list_delete_direct",
+          "unifi_traffic_list_update_direct",
+          "unifi_traffic_matching_lists",
+          "unifi_wan_vpn_status",
+          "unifi_wifi_and_dns"
+        ]
+      },
+      "expect_tool_annotations": {
+        "*": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
+        "unifi_firewall_create_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+        "unifi_firewall_update_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+        "unifi_firewall_delete_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+        "unifi_firewall_reorder_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+        "unifi_traffic_list_create_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+        "unifi_traffic_list_update_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+        "unifi_traffic_list_delete_direct": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+      }
+    },
+    {
+      "id": "direct:create-policy-disabled-with-audit",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "tool": "unifi_firewall_create_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "reason": "Create synthetic disabled rule directly",
+        "rule": {
+          "name": "Synthetic Direct Rule",
+          "description": "Created disabled",
+          "loggingEnabled": false,
+          "action": {"type": "ALLOW", "allowReturnTraffic": true},
+          "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+          "destination": {"zoneId": "${DEST_ZONE_ID}"},
+          "ipProtocolScope": {"ipVersion": "IPV4"}
+        }
+      },
+      "expect": {
+        "state": "succeeded",
+        "code": "UNIFI_VERIFIED",
+        "unscoped": false,
+        "observed_policy_id": "${NEW_POLICY_ID}"
+      },
+      "expect_controller_writes": {
+        "$exact": [["POST", "/v1/sites/${SITE_ID}/firewall/policies"]]
+      },
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "info",
+            "operation": "create",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "unscoped": false,
+            "observed_policy_id": "${NEW_POLICY_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:update-policy-with-audit",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "tool": "unifi_firewall_update_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_2_ID}",
+        "reason": "Rename metrics rule directly",
+        "edit": {"name": "Allow Metrics Updated"}
+      },
+      "expect": {
+        "state": "succeeded",
+        "code": "UNIFI_VERIFIED",
+        "unscoped": false,
+        "observed_policy_id": "${POLICY_2_ID}"
+      },
+      "expect_controller_writes": {
+        "$exact": [["PUT", "/v1/sites/${SITE_ID}/firewall/policies/${POLICY_2_ID}"]]
+      },
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "info",
+            "operation": "update",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "unscoped": false,
+            "target_id": "${POLICY_2_ID}",
+            "observed_policy_id": "${POLICY_2_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:delete-policy-with-audit",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "tool": "unifi_firewall_delete_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_2_ID}",
+        "reason": "Delete metrics rule directly"
+      },
+      "expect": {
+        "state": "succeeded",
+        "code": "UNIFI_VERIFIED",
+        "unscoped": false,
+        "observed_policy_id": "${POLICY_2_ID}"
+      },
+      "expect_controller_writes": {
+        "$exact": [["DELETE", "/v1/sites/${SITE_ID}/firewall/policies/${POLICY_2_ID}"]]
+      },
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "info",
+            "operation": "delete",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "unscoped": false,
+            "target_id": "${POLICY_2_ID}",
+            "observed_policy_id": "${POLICY_2_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:reorder-policies-with-audit",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "tool": "unifi_firewall_reorder_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "source_zone": "${SOURCE_ZONE_ID}",
+        "destination_zone": "${DEST_ZONE_ID}",
+        "order": {
+          "beforeSystemDefined": [],
+          "afterSystemDefined": ["${POLICY_2_ID}", "${POLICY_1_ID}", "${POLICY_3_ID}"]
+        },
+        "reason": "Swap first two rules directly"
+      },
+      "expect": {
+        "state": "succeeded",
+        "code": "UNIFI_VERIFIED",
+        "unscoped": false
+      },
+      "expect_controller_writes": {
+        "$exact": [["PUT", "/v1/sites/${SITE_ID}/firewall/policies/ordering"]]
+      },
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "info",
+            "operation": "reorder",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "unscoped": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:traffic-list-create-with-audit",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "tool": "unifi_traffic_list_create_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "reason": "Create synthetic IPv6 list directly",
+        "traffic_list": {
+          "name": "Synthetic Direct V6 Hosts",
+          "type": "IPV6_ADDRESSES",
+          "items": [
+            {"type": "IP_ADDRESS", "value": "2001:db8::10"},
+            {"type": "SUBNET", "value": "2001:db8:1::/48"}
+          ]
+        }
+      },
+      "expect": {
+        "state": "succeeded",
+        "code": "UNIFI_VERIFIED",
+        "unscoped": false,
+        "observed_list_id": "${NEW_LIST_ID}"
+      },
+      "expect_controller_writes": {
+        "$exact": [["POST", "/v1/sites/${SITE_ID}/traffic-matching-lists"]]
+      },
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "info",
+            "operation": "traffic_list_create",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "unscoped": false,
+            "observed_list_id": "${NEW_LIST_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:scoped-refuses-out-of-scope-zone",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "tool": "unifi_firewall_create_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "reason": "Attempt create outside scope",
+        "rule": {
+          "name": "Out Of Scope Rule",
+          "loggingEnabled": false,
+          "action": {"type": "ALLOW", "allowReturnTraffic": true},
+          "source": {"zoneId": "${OTHER_ZONE_ID}"},
+          "destination": {"zoneId": "${DEST_ZONE_ID}"},
+          "ipProtocolScope": {"ipVersion": "IPV4"}
+        }
+      },
+      "error_contains": ["UNIFI_TARGET_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "warning",
+            "operation": "create",
+            "state": "refused",
+            "code": "UNIFI_TARGET_REFUSED",
+            "unscoped": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:scoped-refuses-protected-policy",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "tool": "unifi_firewall_update_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_3_ID}",
+        "reason": "Attempt edit protected rule",
+        "edit": {"enabled": false}
+      },
+      "error_contains": ["UNIFI_TARGET_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "warning",
+            "operation": "update",
+            "state": "refused",
+            "code": "UNIFI_TARGET_REFUSED",
+            "unscoped": false,
+            "target_id": "${POLICY_3_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:unscoped-allows-out-of-scope-zone",
+      "kind": "mcp_tool",
+      "profile": "direct-unscoped-stdio",
+      "expect_startup_stderr_contains": [
+        "WARNING: UNSAFE DIRECT MODE (UNSCOPED): direct firewall and traffic-list writes bypass passkey approval and are not recommended; UNIFI_FIREWALL_SCOPE_FILE is waived."
+      ],
+      "tool": "unifi_firewall_create_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "reason": "Create rule outside scope with unscoped waiver",
+        "rule": {
+          "name": "Unscoped Synthetic Rule",
+          "loggingEnabled": false,
+          "action": {"type": "ALLOW", "allowReturnTraffic": true},
+          "source": {"zoneId": "${OTHER_ZONE_ID}"},
+          "destination": {"zoneId": "${DEST_ZONE_ID}"},
+          "ipProtocolScope": {"ipVersion": "IPV4"}
+        }
+      },
+      "expect": {
+        "state": "succeeded",
+        "code": "UNIFI_VERIFIED",
+        "unscoped": true,
+        "observed_policy_id": "${NEW_POLICY_ID}"
+      },
+      "expect_controller_writes": {
+        "$exact": [["POST", "/v1/sites/${SITE_ID}/firewall/policies"]]
+      },
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "info",
+            "operation": "create",
+            "state": "succeeded",
+            "code": "UNIFI_VERIFIED",
+            "unscoped": true,
+            "observed_policy_id": "${NEW_POLICY_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:unscoped-still-hard-blocks-system-policy",
+      "kind": "mcp_tool",
+      "profile": "direct-unscoped-stdio",
+      "tool": "unifi_firewall_update_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_SYSTEM_ID}",
+        "reason": "Attempt edit system rule while unscoped",
+        "edit": {"enabled": false}
+      },
+      "error_contains": ["UNIFI_TARGET_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "warning",
+            "operation": "update",
+            "state": "refused",
+            "code": "UNIFI_TARGET_REFUSED",
+            "unscoped": true,
+            "target_id": "${POLICY_SYSTEM_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:unscoped-still-hard-blocks-default-index-policy",
+      "kind": "mcp_tool",
+      "profile": "direct-unscoped-stdio",
+      "controller_state": {
+        "policies": [
+          {
+            "id": "${POLICY_2_ID}",
+            "name": "User Policy At Default Index",
+            "enabled": true,
+            "index": 2147483647,
+            "metadata": {"origin": "USER_DEFINED", "configurable": true},
+            "action": {"type": "ALLOW", "allowReturnTraffic": true},
+            "source": {"zoneId": "${SOURCE_ZONE_ID}"},
+            "destination": {"zoneId": "${DEST_ZONE_ID}"},
+            "ipProtocolScope": {"ipVersion": "IPV4"},
+            "loggingEnabled": false
+          }
+        ]
+      },
+      "tool": "unifi_firewall_update_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "policy_id": "${POLICY_2_ID}",
+        "reason": "Attempt edit default-index rule while unscoped",
+        "edit": {"enabled": false}
+      },
+      "error_contains": ["UNIFI_TARGET_REFUSED"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "warning",
+            "operation": "update",
+            "state": "refused",
+            "code": "UNIFI_TARGET_REFUSED",
+            "unscoped": true,
+            "target_id": "${POLICY_2_ID}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct:traffic-list-delete-refuses-incomplete-scan",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "controller_faults": {"policy_page_mode": "missing_total"},
+      "tool": "unifi_traffic_list_delete_direct",
+      "args": {
+        "site_id": "${SITE_ID}",
+        "list_id": "${LIST_ID}",
+        "reason": "Attempt delete list with missing totalCount"
+      },
+      "error_contains": ["UNIFI_SCAN_INCOMPLETE"],
+      "expect_controller_writes": {"$exact": []},
+      "expect_direct_outcomes": {
+        "$exact": [
+          {
+            "event": "unifi.direct.outcome",
+            "level": "warning",
+            "operation": "traffic_list_delete",
+            "state": "refused",
+            "code": "UNIFI_SCAN_INCOMPLETE",
+            "unscoped": false,
+            "target_id": "${LIST_ID}"
+          }
+        ]
+      }
+    }
+  ]
+}
