@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.0.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.5.1...v1.0.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* unifi-agent-mcp v1 ships static Go binaries inside platform wheels; legacy Python modules under src/unifi_agent_mcp/ and pyproject.toml/uv.lock are removed.
+
+### Features
+
+* add Go 1.27.5 module skeleton and CI/Dependabot wiring ([#59](https://github.com/mikomiel/unifi-agent-mcp/issues/59)) ([cb68f80](https://github.com/mikomiel/unifi-agent-mcp/commit/cb68f80f76b8a0befb7b958b5e2079e9d2018632))
+* **broker:** add mTLS client, request listing, and Ed25519 grant verifier ([#66](https://github.com/mikomiel/unifi-agent-mcp/issues/66)) ([5c59595](https://github.com/mikomiel/unifi-agent-mcp/commit/5c595959b943ceaa5b256960e7e6d77813d2426a)), refs [#30](https://github.com/mikomiel/unifi-agent-mcp/issues/30) [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#48](https://github.com/mikomiel/unifi-agent-mcp/issues/48) [#55](https://github.com/mikomiel/unifi-agent-mcp/issues/55)
+* **cmd:** wire unifi-agent-mcp CLI, Modes 1-3, HTTP/SSE/stdio, auth, and sd_notify ([#76](https://github.com/mikomiel/unifi-agent-mcp/issues/76)) ([18f2ebf](https://github.com/mikomiel/unifi-agent-mcp/commit/18f2ebfefd63c9683a3163f9cbce72781228ed16)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#46](https://github.com/mikomiel/unifi-agent-mcp/issues/46) [#47](https://github.com/mikomiel/unifi-agent-mcp/issues/47) [#48](https://github.com/mikomiel/unifi-agent-mcp/issues/48) [#55](https://github.com/mikomiel/unifi-agent-mcp/issues/55) [#30](https://github.com/mikomiel/unifi-agent-mcp/issues/30) [#31](https://github.com/mikomiel/unifi-agent-mcp/issues/31)
+* **diagnostics:** add 5 UniFi v11 read-only diagnostic builders ([#72](https://github.com/mikomiel/unifi-agent-mcp/issues/72)) ([250e55d](https://github.com/mikomiel/unifi-agent-mcp/commit/250e55d15509d0b436a2f39f5c39240f6cf2a780)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#46](https://github.com/mikomiel/unifi-agent-mcp/issues/46) [#31](https://github.com/mikomiel/unifi-agent-mcp/issues/31)
+* **diagnostics:** add core 4 read-only builders and single-pass trace ([#70](https://github.com/mikomiel/unifi-agent-mcp/issues/70)) ([c18dcdc](https://github.com/mikomiel/unifi-agent-mcp/commit/c18dcdc6839bc25a2e35895b593a09f38b134a60)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#46](https://github.com/mikomiel/unifi-agent-mcp/issues/46)
+* **diagnostics:** add UniFi v11 ACL rule matching to endpoint trace ([#71](https://github.com/mikomiel/unifi-agent-mcp/issues/71)) ([4906e90](https://github.com/mikomiel/unifi-agent-mcp/commit/4906e9010e6e9f6991b0f10137f17509b20198f6)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#46](https://github.com/mikomiel/unifi-agent-mcp/issues/46)
+* **firewall,executor:** implement Go firewall engine and executor CLI ([#68](https://github.com/mikomiel/unifi-agent-mcp/issues/68)) ([e4e80df](https://github.com/mikomiel/unifi-agent-mcp/commit/e4e80dfcd55b954f309c9a98b2a573b021f2709a)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#47](https://github.com/mikomiel/unifi-agent-mcp/issues/47) [#48](https://github.com/mikomiel/unifi-agent-mcp/issues/48) [#55](https://github.com/mikomiel/unifi-agent-mcp/issues/55) [#56](https://github.com/mikomiel/unifi-agent-mcp/issues/56)
+* **policy,broker,unifi:** add Proposal validator and int64 JSON decode ([#67](https://github.com/mikomiel/unifi-agent-mcp/issues/67)) ([87ebe34](https://github.com/mikomiel/unifi-agent-mcp/commit/87ebe341192275048ae56e47726508550b399f35)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#48](https://github.com/mikomiel/unifi-agent-mcp/issues/48)
+* **policy:** add policy schema, v11 selectors, traffic lists, and reference scan ([#65](https://github.com/mikomiel/unifi-agent-mcp/issues/65)) ([93cac6a](https://github.com/mikomiel/unifi-agent-mcp/commit/93cac6ac92eda107edf07c7c86d354c78a94bcc3)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#48](https://github.com/mikomiel/unifi-agent-mcp/issues/48)
+* **policy:** add Python-exact canonical JSON, PolicyScope, and RuleOrder ([#63](https://github.com/mikomiel/unifi-agent-mcp/issues/63)) ([22047c3](https://github.com/mikomiel/unifi-agent-mcp/commit/22047c3d99b40b1fd0db3ac265c396b0e22ded52)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#48](https://github.com/mikomiel/unifi-agent-mcp/issues/48) [#55](https://github.com/mikomiel/unifi-agent-mcp/issues/55)
+* retire legacy Python package and switch release automation to Go v1 ([#79](https://github.com/mikomiel/unifi-agent-mcp/issues/79)) ([b76518c](https://github.com/mikomiel/unifi-agent-mcp/commit/b76518ce7b4b250940619878be4d84abfbc3fe5a)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44)
+* **runtime:** add shared config errors, secret files, sd_notify, and CLI helper ([#61](https://github.com/mikomiel/unifi-agent-mcp/issues/61)) ([b580b01](https://github.com/mikomiel/unifi-agent-mcp/commit/b580b01a002254fb040d61f5203fcee69bfa6995)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#55](https://github.com/mikomiel/unifi-agent-mcp/issues/55)
+* **tools:** add go-sdk v1.9.1 MCP core and 9 read-only diagnostic tools ([#74](https://github.com/mikomiel/unifi-agent-mcp/issues/74)) ([b29416e](https://github.com/mikomiel/unifi-agent-mcp/commit/b29416ed53e3ad3a027def96de43470b05be3981)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44)
+* **tools:** add Mode 2 approval/list and Mode 3 direct MCP tools ([#75](https://github.com/mikomiel/unifi-agent-mcp/issues/75)) ([8e4ceac](https://github.com/mikomiel/unifi-agent-mcp/commit/8e4ceac1fe4afd92dc98ce300b695c72fbf77298)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#47](https://github.com/mikomiel/unifi-agent-mcp/issues/47) [#48](https://github.com/mikomiel/unifi-agent-mcp/issues/48) [#30](https://github.com/mikomiel/unifi-agent-mcp/issues/30)
+* **unifi:** add pooled TLS-pinned Integration API client and error codes ([#62](https://github.com/mikomiel/unifi-agent-mcp/issues/62)) ([bc41b89](https://github.com/mikomiel/unifi-agent-mcp/commit/bc41b89e623ee7dd1daed42f398a1c17a3e50a08)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44) [#46](https://github.com/mikomiel/unifi-agent-mcp/issues/46) [#55](https://github.com/mikomiel/unifi-agent-mcp/issues/55)
+
+
+### Bug Fixes
+
+* **unifi:** harden path guard, ForceQuery, truncation, and context cancel ([#64](https://github.com/mikomiel/unifi-agent-mcp/issues/64)) ([cd10706](https://github.com/mikomiel/unifi-agent-mcp/commit/cd107063b5b8a818536ae73f76c5b33548584649)), refs [#44](https://github.com/mikomiel/unifi-agent-mcp/issues/44)
+
 ## [0.5.1](https://github.com/mikomiel/unifi-agent-mcp/compare/v0.5.0...v0.5.1) (2026-12-22)
 
 
