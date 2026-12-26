@@ -186,6 +186,14 @@ On any broker or per-request failure, `unifi-firewall-executor` emits a single-l
 
 Note that `unifi-firewall-executor`'s automatic reconciliation loop (fed by `recover_ids`) **never** sends a second write; it only calls read-back to resolve consumed claims.
 
+### Post-POST Broker Unknown Outcome (`UNIFI_BROKER_UNAVAILABLE` / `UNIFI_BROKER_INVALID`)
+
+A connection drop, timeout, HTTP `5xx`, or invalid response returned from `POST /v1/unifi/requests` may follow a request that `privilege-broker` **already queued**. Never retry the `*_request` call blindly, or you may submit a duplicate pending approval request.
+
+1. Call `unifi_firewall_list_requests(status="pending")` (when supported by the broker) or inspect pending requests directly in the broker UI.
+2. If the proposal is already pending, wait for or act on that request ID instead of submitting another one.
+3. Submit a fresh proposal only after confirming no matching request was queued and diagnosing the broker transport or response error (including any HTTP status code reported in the error message).
+
 ---
 
 ## 5. Diagnosing `UNIFI_POLICY_CHANGED` and `UNIFI_SCAN_INCOMPLETE`
