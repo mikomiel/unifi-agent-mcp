@@ -5,7 +5,15 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 2
+    cooldown:
+      default-days: 3
+      exclude:
+        - "mikomiel/merge-guard*"
     groups:
+      # The first group that matches wins. merge-guard gets a pull request of its own.
+      merge-guard:
+        patterns:
+          - "mikomiel/merge-guard*"
       actions:
         patterns: ["*"]
   - package-ecosystem: gomod
