@@ -1,0 +1,54 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: "Per-target Go fuzz duration (e.g. 15s, 1m)"
+        required: false
+        default: "15s"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run all Go fuzz targets
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+          FUZZTIME: ${{ inputs.fuzztime || '15s' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$FUZZTIME" =~ ^[1-9][0-9]*[sm]$ ]]; then
+            echo "invalid fuzztime: $FUZZTIME" >&2
+            exit 1
+          fi
+          found=0
+          for pkg in $(go list ./...); do
+            targets=$(go test -list '^Fuzz' "$pkg" | awk '/^Fuzz/ { print $1 }')
+            for fn in $targets; do
+              found=$((found + 1))
+              echo "::group::fuzz ${pkg} ${fn} (${FUZZTIME})"
+              go test -run='^$' -fuzz="^${fn}\$" -fuzztime="$FUZZTIME" "$pkg"
+              echo "::endgroup::"
+            done
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "no fuzz targets discovered" >&2
+            exit 1
+          fi
+          echo "ran ${found} fuzz target(s)"
