@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -484,6 +485,16 @@ func FetchConcurrent[T any](ctx context.Context, ids []string, concurrency int, 
 				return
 			}
 			defer func() { <-sem }()
+			defer func() {
+				if cause := recover(); cause != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = &WorkerPanicError{Cause: cause, Stack: debug.Stack()}
+						cancel()
+					}
+					mu.Unlock()
+				}
+			}()
 			if workCtx.Err() != nil {
 				return
 			}

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -372,5 +373,167 @@ func TestBrokerClientMTLSWireVerifyAndErrors(t *testing.T) {
 	// 64 KiB cap enforced.
 	if _, err := client.Status(t.Context(), "33333333-3333-4333-8333-333333333333"); unifi.CodeOf(err) != unifi.CodeBrokerInvalid {
 		t.Fatalf("oversize err = %v, want %s", err, unifi.CodeBrokerInvalid)
+	}
+}
+
+func TestSubmitUnknownOutcomeAfterDispatch(t *testing.T) {
+	f := newMTLSFixture(t)
+	proposal := map[string]any{
+		"operation": "create",
+		"target": map[string]any{
+			"site_id":          "11111111-1111-4111-8111-111111111111",
+			"source_zone":      "22222222-2222-4222-8222-222222222222",
+			"destination_zone": "33333333-3333-4333-8333-333333333333",
+		},
+		"policy_id": nil,
+		"before":    nil,
+		"after":     map[string]any{"name": "Rule"},
+		"order": map[string]any{
+			"beforeSystemDefined": []any{},
+			"afterSystemDefined":  []any{},
+		},
+		"reason": "Synthetic unknown outcome test",
+	}
+
+	cases := []struct {
+		name        string
+		timeout     time.Duration
+		handler     func(w http.ResponseWriter, r *http.Request)
+		wantCode    string
+		wantUnknown bool
+	}{
+		{
+			name: "closed connection after POST",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				if hj, ok := w.(http.Hijacker); ok {
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+				panic(http.ErrAbortHandler)
+			},
+			wantCode:    unifi.CodeBrokerUnavailable,
+			wantUnknown: true,
+		},
+		{
+			name:    "timeout after POST",
+			timeout: 100 * time.Millisecond,
+			handler: func(_ http.ResponseWriter, r *http.Request) {
+				select {
+				case <-time.After(500 * time.Millisecond):
+				case <-r.Context().Done():
+				}
+			},
+			wantCode:    unifi.CodeBrokerUnavailable,
+			wantUnknown: true,
+		},
+		{
+			name: "malformed JSON after HTTP 200",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{not-json`))
+			},
+			wantCode:    unifi.CodeBrokerInvalid,
+			wantUnknown: true,
+		},
+		{
+			name: "missing fields after HTTP 200",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"pending"}`))
+			},
+			wantCode:    unifi.CodeBrokerInvalid,
+			wantUnknown: true,
+		},
+		{
+			name: "invalid request UUID after HTTP 200",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"request_id":"not-a-uuid","status":"pending","approval_url":"https://broker.example.test/v1/unifi/requests/not-a-uuid/approval"}`))
+			},
+			wantCode:    unifi.CodeBrokerInvalid,
+			wantUnknown: true,
+		},
+		{
+			name: "invalid approval URL after HTTP 200",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"request_id":"` + testReqID + `","status":"pending","approval_url":"http://broker.example.test/wrong"}`))
+			},
+			wantCode:    unifi.CodeBrokerInvalid,
+			wantUnknown: true,
+		},
+		{
+			name: "HTTP 400 refused",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+			},
+			wantCode:    unifi.CodeBrokerRefused,
+			wantUnknown: false,
+		},
+		{
+			name: "HTTP 403 refused",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+			},
+			wantCode:    unifi.CodeBrokerRefused,
+			wantUnknown: false,
+		},
+		{
+			name: "HTTP 429 rate limited",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusTooManyRequests)
+			},
+			wantCode:    unifi.CodeBrokerRateLimited,
+			wantUnknown: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts atomic.Int32
+			srv := newMTLSServer(t, f, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == broker.Prefix {
+					posts.Add(1)
+				}
+				tc.handler(w, r)
+			}))
+			timeout := tc.timeout
+			if timeout == 0 {
+				timeout = 5 * time.Second
+			}
+			client, err := broker.NewClient(broker.Config{
+				BaseURL:    srv.URL,
+				ClientCert: f.clientCert,
+				RootCAs:    f.caPool,
+				Timeout:    timeout,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.CloseIdleConnections)
+
+			_, err = client.Submit(t.Context(), proposal)
+			if err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+			if got := unifi.CodeOf(err); got != tc.wantCode {
+				t.Fatalf("code = %q, want %q (err=%v)", got, tc.wantCode, err)
+			}
+			if got := posts.Load(); got != 1 {
+				t.Fatalf("POST count = %d, want 1", got)
+			}
+			msg := strings.ToLower(err.Error())
+			hasUnknown := strings.Contains(msg, "outcome is unknown")
+			hasNoRetry := strings.Contains(msg, "do not retry")
+			if tc.wantUnknown && (!hasUnknown || !hasNoRetry) {
+				t.Fatalf("err = %q, want unknown-outcome and do-not-retry guidance", err.Error())
+			}
+			if !tc.wantUnknown && hasUnknown {
+				t.Fatalf("err = %q must not report unknown outcome for %s", err.Error(), tc.name)
+			}
+		})
 	}
 }

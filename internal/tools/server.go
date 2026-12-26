@@ -101,19 +101,52 @@ func directAnnotations() *mcp.ToolAnnotations {
 	}
 }
 
+type toolKind int
+
+const (
+	toolReadOnly toolKind = iota
+	toolApprovalWrite
+	toolDirectWrite
+)
+
 type toolHandler func(ctx context.Context, raw []byte) (any, error)
 
 func registerTool(server *mcp.Server, def *mcp.Tool, backend Backend, handler toolHandler) {
+	addTool(server, def, backend, toolReadOnly, handler)
+}
+
+func registerWriteTool(server *mcp.Server, def *mcp.Tool, backend Backend, kind toolKind, handler toolHandler) {
+	addTool(server, def, backend, kind, handler)
+}
+
+func unknownWriteOutcomeResult(kind toolKind) *mcp.CallToolResult {
+	if kind == toolDirectWrite {
+		return errorResult(unifi.CodeReadbackUnverified + ": direct write outcome is unknown after internal error; inspect controller state before retrying and do not retry blindly")
+	}
+	return errorResult(unifi.CodeBrokerUnavailable + ": approval request outcome is unknown after internal error; check pending requests before retrying and do not retry blindly")
+}
+
+func addTool(server *mcp.Server, def *mcp.Tool, backend Backend, kind toolKind, handler toolHandler) {
 	server.AddTool(def, func(ctx context.Context, req *mcp.CallToolRequest) (res *mcp.CallToolResult, err error) {
 		log := backend.logger()
+		var tracker *unifi.WriteTracker
+		if kind != toolReadOnly {
+			ctx, tracker = unifi.WithWriteTracker(ctx)
+		}
 		defer func() {
 			if cause := recover(); cause != nil {
+				attempted := tracker.Attempted()
 				log.Error("tool panic",
 					"tool", def.Name,
 					"cause", fmt.Sprint(cause),
 					"stack", string(debug.Stack()),
+					"write_attempted", attempted,
 				)
-				res = errorResult(unifi.CodeUpstreamUnavailable + ": internal tool error")
+				if attempted {
+					res = unknownWriteOutcomeResult(kind)
+				} else {
+					res = errorResult(unifi.CodeUpstreamUnavailable + ": internal tool error")
+				}
 				err = nil
 			}
 		}()
@@ -126,12 +159,28 @@ func registerTool(server *mcp.Server, def *mcp.Tool, backend Backend, handler to
 
 		val, callErr := handler(ctx, raw)
 		if callErr != nil {
+			if panicErr, ok := errors.AsType[*unifi.WorkerPanicError](callErr); ok {
+				log.Error("tool worker panic",
+					"tool", def.Name,
+					"cause", fmt.Sprint(panicErr.Cause),
+					"stack", string(panicErr.Stack),
+				)
+				return errorResult(unifi.CodeUpstreamUnavailable + ": internal tool error"), nil
+			}
 			return errorResult(formatToolError(callErr)), nil
 		}
 
 		encoded, marshalErr := json.Marshal(val, json.Deterministic(true))
 		if marshalErr != nil {
-			log.Error("tool result marshal failed", "tool", def.Name, "error", marshalErr.Error())
+			attempted := tracker.Attempted()
+			log.Error("tool result marshal failed",
+				"tool", def.Name,
+				"error", marshalErr.Error(),
+				"write_attempted", attempted,
+			)
+			if attempted {
+				return unknownWriteOutcomeResult(kind), nil
+			}
 			return errorResult(unifi.CodeUpstreamUnavailable + ": internal tool error"), nil
 		}
 		return &mcp.CallToolResult{

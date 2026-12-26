@@ -3,8 +3,10 @@
 package unifi
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 )
 
 // Stable error codes across controller, broker, policy, executor, and MCP boundaries.
@@ -62,10 +64,52 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Detail)
 }
 
+// WorkerPanicError reports a recovered panic from a concurrent worker goroutine.
+type WorkerPanicError struct {
+	Cause any
+	Stack []byte
+}
+
+func (e *WorkerPanicError) Error() string {
+	return fmt.Sprintf("%s: internal tool error", CodeUpstreamUnavailable)
+}
+
+func (e *WorkerPanicError) Unwrap() error {
+	return NewError(CodeUpstreamUnavailable, "internal tool error")
+}
+
 // CodeOf returns the stable UNIFI_* code if err wraps an *APIError, or "".
 func CodeOf(err error) string {
 	if apiErr, ok := errors.AsType[*APIError](err); ok {
 		return apiErr.Code
 	}
 	return ""
+}
+
+type writeTrackerKey struct{}
+
+// WriteTracker records whether a write tool call has started dispatching a mutation.
+type WriteTracker struct {
+	attempted atomic.Bool
+}
+
+// WithWriteTracker attaches a fresh WriteTracker to ctx and returns both.
+func WithWriteTracker(ctx context.Context) (context.Context, *WriteTracker) {
+	tracker := &WriteTracker{}
+	return context.WithValue(ctx, writeTrackerKey{}, tracker), tracker
+}
+
+// MarkWriteAttempted records that a mutation request is about to be dispatched.
+func MarkWriteAttempted(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if tracker, ok := ctx.Value(writeTrackerKey{}).(*WriteTracker); ok && tracker != nil {
+		tracker.attempted.Store(true)
+	}
+}
+
+// Attempted reports whether MarkWriteAttempted was called for this tool invocation.
+func (t *WriteTracker) Attempted() bool {
+	return t != nil && t.attempted.Load()
 }
