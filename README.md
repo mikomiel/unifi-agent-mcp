@@ -39,6 +39,12 @@ The integration targets the official UniFi Network Integration API — see **Uni
 
 Client-specific configs for **Claude Code**, **Claude Desktop**, **Cursor**, **VS Code** (`${input:...}` secret prompts), **Codex CLI**, and **OpenCode** are in **[docs/clients.md](docs/clients.md)**.
 
+### Let your AI agent set it up
+
+Paste this prompt into Claude Code, Codex CLI, OpenCode, or Cursor to have your agent guide setup step by step:
+
+> Read `docs/agent-setup.md` from a pinned release tag (for example `v1.1.0`) or local clone of `https://github.com/mikomiel/unifi-agent-mcp` and help me set up and verify `unifi-agent-mcp`. Ask me first which MCP client, OS, security mode (default to Mode 1 Read-Only), and TLS setup I use. Never ask me to paste API keys or tokens into chat, never disable TLS verification, and ask for confirmation before running `sudo` or editing global client configs.
+
 ### Try asking...
 
 - *"Map my UniFi sites, VLANs, firewall zones, switches, and uplinks."*
@@ -216,6 +222,7 @@ This repository bundles an Agent Skill at [`skills/unifi-network/SKILL.md`](skil
 
 ## Documentation
 
+- [docs/agent-setup.md](docs/agent-setup.md) — interactive setup and deployment playbook for coding agents (Modes 1–3, guardrails, verification).
 - [docs/clients.md](docs/clients.md) — setup guides for Claude Code, Claude Desktop, Cursor, VS Code, Codex CLI, OpenCode, and the bundled Agent Skill.
 - [docs/architecture.md](docs/architecture.md) — trust boundaries, Modes 1–3, protocol contracts, error codes, and measured footprint.
 - [docs/deployment.md](docs/deployment.md) — split-privilege `systemd`, mTLS, `nftables`, and canary verification guide.
