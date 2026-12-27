@@ -40,13 +40,15 @@ func NewDirectServer(impl *mcp.Implementation, backend Backend) (*mcp.Server, er
 		return nil, unifi.NewError(unifi.CodeMCPConfig, "direct mode requires a controller and forbids a broker client")
 	}
 	server := mcp.NewServer(impl, &mcp.ServerOptions{
-		Instructions: ServerInstructions,
+		Instructions: DirectInstructions,
 		Capabilities: &mcp.ServerCapabilities{
-			Tools: &mcp.ToolCapabilities{},
+			Tools:   &mcp.ToolCapabilities{},
+			Prompts: &mcp.PromptCapabilities{},
 		},
 	})
 	registerDiagnosticTools(server, backend)
 	registerDirectTools(server, backend)
+	registerPrompts(server, promptModeDirect)
 	return server, nil
 }
 
@@ -134,6 +136,7 @@ func directErrorCode(err error) string {
 func registerDirectTools(server *mcp.Server, backend Backend) {
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_create_direct",
+		Title:       "Create Firewall Policy (Direct)",
 		Description: "Directly create a disabled user-defined firewall policy with read-back verification.",
 		InputSchema: createInputSchema(),
 		Annotations: directAnnotations(),
@@ -166,6 +169,7 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_update_direct",
+		Title:       "Update Firewall Policy (Direct)",
 		Description: "Directly update an existing user-defined firewall policy with read-back verification.",
 		InputSchema: updateInputSchema(),
 		Annotations: directAnnotations(),
@@ -203,6 +207,7 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_delete_direct",
+		Title:       "Delete Firewall Policy (Direct)",
 		Description: "Directly delete an existing user-defined firewall policy with read-back verification.",
 		InputSchema: deleteInputSchema(),
 		Annotations: directAnnotations(),
@@ -235,6 +240,7 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_reorder_direct",
+		Title:       "Reorder Firewall Policies (Direct)",
 		Description: "Directly reorder user-defined firewall policies within a zone pair with read-back verification.",
 		InputSchema: reorderInputSchema(),
 		Annotations: directAnnotations(),
@@ -277,6 +283,7 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_batch_direct",
+		Title:       "Apply Firewall Policy Batch (Direct)",
 		Description: "Directly apply a single-zone-pair batch of user-defined firewall policy mutations and optional final ordering with per-step read-back verification.",
 		InputSchema: batchInputSchema(),
 		Annotations: directAnnotations(),
@@ -292,6 +299,7 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_list_create_direct",
+		Title:       "Create Traffic List (Direct)",
 		Description: "Directly create a traffic matching list with read-back verification.",
 		InputSchema: listCreateInputSchema(),
 		Annotations: directAnnotations(),
@@ -324,6 +332,7 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_list_update_direct",
+		Title:       "Update Traffic List (Direct)",
 		Description: "Directly update a traffic matching list with read-back verification.",
 		InputSchema: listUpdateInputSchema(),
 		Annotations: directAnnotations(),
@@ -361,6 +370,7 @@ func registerDirectTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_list_delete_direct",
+		Title:       "Delete Traffic List (Direct)",
 		Description: "Directly delete an unreferenced traffic matching list with read-back verification.",
 		InputSchema: listDeleteInputSchema(),
 		Annotations: directAnnotations(),

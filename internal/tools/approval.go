@@ -40,13 +40,15 @@ func NewApprovalServer(impl *mcp.Implementation, backend Backend) (*mcp.Server, 
 		return nil, unifi.NewError(unifi.CodeMCPConfig, "approval mode requires controller and broker clients")
 	}
 	server := mcp.NewServer(impl, &mcp.ServerOptions{
-		Instructions: ServerInstructions,
+		Instructions: ApprovalInstructions,
 		Capabilities: &mcp.ServerCapabilities{
-			Tools: &mcp.ToolCapabilities{},
+			Tools:   &mcp.ToolCapabilities{},
+			Prompts: &mcp.PromptCapabilities{},
 		},
 	})
 	registerDiagnosticTools(server, backend)
 	registerApprovalTools(server, backend)
+	registerPrompts(server, promptModeApproval)
 	return server, nil
 }
 
@@ -67,18 +69,10 @@ func reasonProp() map[string]any {
 	}
 }
 
-func freeformObjectProp(description string) map[string]any {
-	return map[string]any{
-		"type":                 "object",
-		"additionalProperties": true,
-		"description":          description,
-	}
-}
-
 func createInputSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"site_id": stringIDProp("Target UniFi site UUID."),
-		"rule":    freeformObjectProp("Firewall policy fields for a new user-defined rule (created disabled)."),
+		"rule":    policyCreateRuleSchema("Firewall policy fields for a new user-defined rule (omit enabled; created disabled)."),
 		"reason":  reasonProp(),
 	}, []string{"site_id", "rule", "reason"})
 }
@@ -87,7 +81,7 @@ func updateInputSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"site_id":   stringIDProp("Target UniFi site UUID."),
 		"policy_id": stringIDProp("Target user-defined firewall policy UUID."),
-		"edit":      freeformObjectProp("Partial firewall policy edit object."),
+		"edit":      policyEditSchema("Partial firewall policy edit object; fields listed in clear cannot be replaced."),
 		"reason":    reasonProp(),
 	}, []string{"site_id", "policy_id", "edit", "reason"})
 }
@@ -129,12 +123,12 @@ func batchInputSchema() map[string]any {
 			"pattern":     `^ref:[a-z0-9][a-z0-9_-]{0,59}$`,
 			"description": "Optional symbolic placeholder (required when after_order is provided).",
 		},
-		"rule": freeformObjectProp("Firewall policy fields for a new disabled user-defined rule."),
+		"rule": policyCreateRuleSchema("Firewall policy fields for a new disabled user-defined rule (omit enabled)."),
 	}, []string{"op", "rule"})
 	updateStep := objectSchema(map[string]any{
 		"op":        map[string]any{"type": "string", "const": policy.OpUpdate},
 		"policy_id": stringIDProp("Target user-defined firewall policy UUID."),
-		"edit":      freeformObjectProp("Partial firewall policy edit object."),
+		"edit":      policyEditSchema("Partial firewall policy edit object."),
 	}, []string{"op", "policy_id", "edit"})
 	deleteStep := objectSchema(map[string]any{
 		"op":        map[string]any{"type": "string", "const": policy.OpDelete},
@@ -170,7 +164,7 @@ func batchInputSchema() map[string]any {
 func listCreateInputSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"site_id":      stringIDProp("Target UniFi site UUID."),
-		"traffic_list": freeformObjectProp("Traffic matching list body with name, type, and items."),
+		"traffic_list": trafficListBodySchema("Traffic matching list body with name, type, and items."),
 		"reason":       reasonProp(),
 	}, []string{"site_id", "traffic_list", "reason"})
 }
@@ -179,7 +173,7 @@ func listUpdateInputSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"site_id":      stringIDProp("Target UniFi site UUID."),
 		"list_id":      stringIDProp("Target traffic matching list UUID."),
-		"traffic_list": freeformObjectProp("Replacement traffic matching list body with name, type, and items."),
+		"traffic_list": trafficListBodySchema("Replacement traffic matching list body (type cannot change)."),
 		"reason":       reasonProp(),
 	}, []string{"site_id", "list_id", "traffic_list", "reason"})
 }
@@ -440,6 +434,7 @@ func submitProposal(ctx context.Context, backend Backend, proposal *policy.Propo
 func registerApprovalTools(server *mcp.Server, backend Backend) {
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_create_request",
+		Title:       "Request Firewall Policy Creation",
 		Description: "Queue an approval request to create a disabled user-defined firewall policy.",
 		InputSchema: createInputSchema(),
 		Annotations: proposalAnnotations(),
@@ -470,6 +465,7 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_update_request",
+		Title:       "Request Firewall Policy Update",
 		Description: "Queue an approval request to update an existing user-defined firewall policy.",
 		InputSchema: updateInputSchema(),
 		Annotations: proposalAnnotations(),
@@ -505,6 +501,7 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_delete_request",
+		Title:       "Request Firewall Policy Deletion",
 		Description: "Queue an approval request to delete an existing user-defined firewall policy.",
 		InputSchema: deleteInputSchema(),
 		Annotations: proposalAnnotations(),
@@ -535,6 +532,7 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_reorder_request",
+		Title:       "Request Firewall Policy Reorder",
 		Description: "Queue an approval request to reorder user-defined firewall policies within a zone pair.",
 		InputSchema: reorderInputSchema(),
 		Annotations: proposalAnnotations(),
@@ -575,6 +573,7 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_batch_request",
+		Title:       "Request Firewall Policy Batch",
 		Description: "Queue a single-approval batch of user-defined firewall policy mutations and optional final ordering within one zone pair.",
 		InputSchema: batchInputSchema(),
 		Annotations: proposalAnnotations(),
@@ -589,6 +588,7 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_list_create_request",
+		Title:       "Request Traffic List Creation",
 		Description: "Queue an approval request to create a traffic matching list.",
 		InputSchema: listCreateInputSchema(),
 		Annotations: proposalAnnotations(),
@@ -619,6 +619,7 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_list_update_request",
+		Title:       "Request Traffic List Update",
 		Description: "Queue an approval request to update a traffic matching list.",
 		InputSchema: listUpdateInputSchema(),
 		Annotations: proposalAnnotations(),
@@ -654,6 +655,7 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 
 	registerWriteTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_list_delete_request",
+		Title:       "Request Traffic List Deletion",
 		Description: "Queue an approval request to delete an unreferenced traffic matching list.",
 		InputSchema: listDeleteInputSchema(),
 		Annotations: proposalAnnotations(),
@@ -684,6 +686,7 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_request_status",
+		Title:       "UniFi Approval Request Status",
 		Description: "Read the status and allowlisted execution outcome of one approval request.",
 		InputSchema: objectSchema(map[string]any{
 			"request_id": stringIDProp("Approval request UUID."),
@@ -705,6 +708,7 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_list_requests",
+		Title:       "List UniFi Approval Requests",
 		Description: "List bounded non-secret summaries of approval requests.",
 		InputSchema: objectSchema(map[string]any{
 			"status": map[string]any{

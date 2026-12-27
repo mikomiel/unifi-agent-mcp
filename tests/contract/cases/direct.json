@@ -485,6 +485,41 @@
           }
         ]
       }
+    },
+    {
+      "id": "direct:ergonomics-schemas-titles-instructions-and-prompts",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "expect_tool_titles_non_empty": true,
+      "expect_instructions_contains": ["Mode 3 (Unsafe Direct", "unifi.direct.outcome", "UNIFI_BATCH_PARTIAL_UNCERTAIN"],
+      "expect_prompts": {
+        "$exact": [
+          "audit-firewall",
+          "device-health-check",
+          "plan-firewall-change",
+          "trace-client"
+        ]
+      },
+      "expect_tool_schemas": {
+        "unifi_firewall_create_direct": {
+          "properties": {
+            "rule": {
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {"$absent": true}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "direct:prompt-plan-firewall-change",
+      "kind": "mcp_tool",
+      "profile": "direct-scoped-stdio",
+      "prompt": "plan-firewall-change",
+      "prompt_args": {"goal": "Allow 192.0.2.42 to TCP 443"},
+      "expect_prompt_contains": ["Mode 3 (Unsafe Direct", "unifi_firewall_batch_direct"]
     }
   ]
 }

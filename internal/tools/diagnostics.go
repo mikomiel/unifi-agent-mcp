@@ -52,6 +52,7 @@ func nullableBoolProp(description string) map[string]any {
 func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_config_map",
+		Title:       "UniFi Config Map",
 		Description: "Map UniFi sites, networks, zones, devices, uplinks, and port state.",
 		InputSchema: objectSchema(nil, nil),
 		Annotations: readOnlyAnnotations(),
@@ -69,6 +70,7 @@ func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_active_clients",
+		Title:       "UniFi Active Clients",
 		Description: "List active clients with attachment and network information.",
 		InputSchema: objectSchema(map[string]any{
 			"query":      nullableStringProp("Optional case-insensitive substring matching client id, name, MAC, or IP address."),
@@ -123,6 +125,7 @@ func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_firewall_policies",
+		Title:       "UniFi Firewall Policies",
 		Description: "List firewall policies, zones, ordering, and resolved selectors.",
 		InputSchema: objectSchema(map[string]any{
 			"enabled":             nullableBoolProp("Optional filter for enabled or disabled firewall policies."),
@@ -160,6 +163,7 @@ func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_trace_endpoint",
+		Title:       "Trace UniFi Endpoint",
 		Description: "Trace active endpoints across devices, networks, firewall policies, and ACL rules.",
 		InputSchema: objectSchema(map[string]any{
 			"identifier": map[string]any{
@@ -189,6 +193,7 @@ func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_traffic_matching_lists",
+		Title:       "UniFi Traffic Matching Lists",
 		Description: "List site traffic matching lists and optional firewall policy references.",
 		InputSchema: objectSchema(map[string]any{
 			"site_id": nullableStringProp("Optional site UUID filter."),
@@ -234,6 +239,7 @@ func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_device_health",
+		Title:       "UniFi Device Health",
 		Description: "Inspect device health, PoE port state, and latest controller statistics.",
 		InputSchema: objectSchema(map[string]any{
 			"site_id": nullableStringProp("Optional site UUID filter."),
@@ -265,6 +271,7 @@ func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_wan_vpn_status",
+		Title:       "UniFi WAN & VPN Status",
 		Description: "Summarize WAN links, VPN servers, and site-to-site VPN tunnels without secrets.",
 		InputSchema: objectSchema(map[string]any{
 			"site_id": nullableStringProp("Optional site UUID filter."),
@@ -290,6 +297,7 @@ func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_wifi_and_dns",
+		Title:       "UniFi Wi-Fi & DNS",
 		Description: "Inspect Wi-Fi broadcasts, DNS policies, and RADIUS profile metadata without secrets.",
 		InputSchema: objectSchema(map[string]any{
 			"site_id": nullableStringProp("Optional site UUID filter."),
@@ -315,6 +323,7 @@ func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 
 	registerTool(server, &mcp.Tool{
 		Name:        "unifi_audit_firewall",
+		Title:       "Audit UniFi Firewall",
 		Description: "Run a read-only static audit of firewall policies, zones, traffic matching lists, and ACL rule presence.",
 		InputSchema: objectSchema(map[string]any{
 			"site_id": nullableStringProp("Optional site UUID filter."),

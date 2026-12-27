@@ -568,6 +568,68 @@
       },
       "error_contains": ["UNIFI_BROKER_UNSUPPORTED"],
       "expect_controller_writes": {"$exact": []}
+    },
+    {
+      "id": "firewall:ergonomics-schemas-titles-instructions-and-prompts",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "expect_tool_titles_non_empty": true,
+      "expect_instructions_contains": ["Mode 2 (Passkey Approval", "unifi_firewall_batch_request", "UNIFI_READBACK_UNVERIFIED"],
+      "expect_prompts": {
+        "$exact": [
+          "audit-firewall",
+          "device-health-check",
+          "plan-firewall-change",
+          "recover-uncertain-request",
+          "trace-client"
+        ]
+      },
+      "expect_tool_schemas": {
+        "unifi_firewall_create_request": {
+          "properties": {
+            "rule": {
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {"$absent": true},
+                "action": {"additionalProperties": false},
+                "source": {"additionalProperties": false},
+                "destination": {"additionalProperties": false},
+                "ipProtocolScope": {"additionalProperties": false}
+              }
+            }
+          }
+        },
+        "unifi_firewall_update_request": {
+          "properties": {
+            "edit": {
+              "additionalProperties": false,
+              "properties": {
+                "sourceTrafficFilter": {"type": ["object", "null"]},
+                "destinationTrafficFilter": {"type": ["object", "null"]},
+                "clear": {"type": ["array", "null"]}
+              }
+            }
+          }
+        },
+        "unifi_traffic_list_create_request": {
+          "properties": {
+            "traffic_list": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {"enum": ["PORTS", "IPV4_ADDRESSES", "IPV6_ADDRESSES"]}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "firewall:prompt-recover-uncertain-request",
+      "kind": "mcp_tool",
+      "profile": "approval-isolated-http",
+      "prompt": "recover-uncertain-request",
+      "prompt_args": {"request_id": "${REQUEST_1_ID}"},
+      "expect_prompt_contains": ["unifi_firewall_request_status", "result.batch", "NEVER blindly resubmit"]
     }
   ]
 }
