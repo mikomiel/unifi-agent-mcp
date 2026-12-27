@@ -228,6 +228,55 @@ func TestRunPinCertPromptAndRefusals(t *testing.T) {
 		}
 	})
 
+	t.Run("expired self-signed cert extracts leaf and warns", func(t *testing.T) {
+		expiredSrv, expiredLeaf := buildChainTLSServer(t, "expired.example.test", []string{"expired.example.test"}, now.Add(-48*time.Hour), now.Add(-24*time.Hour))
+		outPath := filepath.Join(t.TempDir(), "expired.pem")
+		var stdout, stderr bytes.Buffer
+		code := cli.RunPinCert(t.Context(), cli.PinCertOptions{
+			Args:   []string{"--url", expiredSrv.URL, "--out", outPath, "--yes"},
+			Stdout: &stdout,
+			Stderr: &stderr,
+			IsTTY:  func() bool { return false },
+			Now:    func() time.Time { return now },
+		})
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "WARNING: certificate is already expired") {
+			t.Fatalf("stderr missing expiry warning: %q", stderr.String())
+		}
+		raw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("read expired cert: %v", err)
+		}
+		block, rest := pem.Decode(raw)
+		if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" || !bytes.Equal(block.Bytes, expiredLeaf.Raw) {
+			t.Fatalf("pinned expired DER did not match leaf certificate")
+		}
+	})
+
+	t.Run("non-tls server fails closed", func(t *testing.T) {
+		plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("plain http"))
+		}))
+		t.Cleanup(plainSrv.Close)
+		httpsURL := "https://" + strings.TrimPrefix(plainSrv.URL, "http://")
+		outPath := filepath.Join(t.TempDir(), "plain.pem")
+		var stdout, stderr bytes.Buffer
+		code := cli.RunPinCert(t.Context(), cli.PinCertOptions{
+			Args:   []string{"--url", httpsURL, "--out", outPath, "--yes"},
+			Stdout: &stdout,
+			Stderr: &stderr,
+			IsTTY:  func() bool { return false },
+		})
+		if code != 1 || !strings.Contains(stderr.String(), "pin-cert: TLS connection failed") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		if _, err := os.Stat(outPath); !os.IsNotExist(err) {
+			t.Fatalf("file should not exist")
+		}
+	})
+
 	t.Run("help exits 0", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if code := cli.RunPinCert(t.Context(), cli.PinCertOptions{Args: []string{"--help"}, Stdout: &stdout, Stderr: &stderr}); code != 0 || !strings.Contains(stdout.String(), "Usage:") {

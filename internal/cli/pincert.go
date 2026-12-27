@@ -89,10 +89,12 @@ func RunPinCert(ctx context.Context, opts PinCertOptions) int {
 	dialCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Keep TLS certificate and hostname verification enabled to prevent MITM during pinning.
+	// Keep standard TLS verification enabled so no unverified TLS session completes.
+	// For self-signed or untrusted controller certificates, crypto/tls aborts the
+	// handshake and exposes UnverifiedCertificates via *tls.CertificateVerificationError
+	// so the operator can inspect the leaf fingerprint before pinning.
 	tlsCfg := &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: false,
+		MinVersion: tls.VersionTLS12,
 	}
 	if serverName != "" {
 		tlsCfg.ServerName = serverName
@@ -101,25 +103,31 @@ func RunPinCert(ctx context.Context, opts PinCertOptions) int {
 		NetDialer: &net.Dialer{Timeout: timeout},
 		Config:    tlsCfg,
 	}
+	var leaf *x509.Certificate
 	conn, err := dialer.DialContext(dialCtx, "tcp", targetAddr)
 	if err != nil {
-		_, _ = fmt.Fprintln(opts.Stderr, "pin-cert: TLS connection failed")
-		return 1
-	}
-	// Read-only TLS connection; close errors do not affect the already-received certificate.
-	defer func() { _ = conn.Close() }()
+		verr, ok := errors.AsType[*tls.CertificateVerificationError](err)
+		if !ok || len(verr.UnverifiedCertificates) == 0 || verr.UnverifiedCertificates[0] == nil {
+			_, _ = fmt.Fprintln(opts.Stderr, "pin-cert: TLS connection failed")
+			return 1
+		}
+		leaf = verr.UnverifiedCertificates[0]
+	} else {
+		// Read-only TLS connection; close errors do not affect the already-received certificate.
+		defer func() { _ = conn.Close() }()
 
-	tlsConn, ok := conn.(*tls.Conn)
-	if !ok {
-		_, _ = fmt.Fprintln(opts.Stderr, "pin-cert: unexpected connection type")
-		return 1
+		tlsConn, ok := conn.(*tls.Conn)
+		if !ok {
+			_, _ = fmt.Fprintln(opts.Stderr, "pin-cert: unexpected connection type")
+			return 1
+		}
+		peers := tlsConn.ConnectionState().PeerCertificates
+		if len(peers) == 0 || peers[0] == nil {
+			_, _ = fmt.Fprintln(opts.Stderr, "pin-cert: server presented no leaf certificate")
+			return 1
+		}
+		leaf = peers[0]
 	}
-	peers := tlsConn.ConnectionState().PeerCertificates
-	if len(peers) == 0 || peers[0] == nil {
-		_, _ = fmt.Fprintln(opts.Stderr, "pin-cert: server presented no leaf certificate")
-		return 1
-	}
-	leaf := peers[0]
 
 	if _, err := io.WriteString(opts.Stderr, FormatCertSummary(leaf)); err != nil {
 		return 1
