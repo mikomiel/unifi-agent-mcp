@@ -6,8 +6,15 @@ Starts read-only by default, with opt-in passkey 2FA approvals via [privilege-br
 | Mode | Tools | Credential in MCP | Best For | Approval |
 | --- | --- | --- | --- | --- |
 | **Mode 1: Read-Only** *(default)* | 9 diagnostic | Viewer API key | Safe inspection, audits, tracing | None needed (no write tools) |
-| **Mode 2: Passkey 2FA** *(recommended for writes)* | 19 (9 read + 10 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.12.0+` (`0.4.0+` only with earlier single-operation releases) |
+| **Mode 2: Passkey 2FA** *(recommended for writes)* | 19 (9 read + 10 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.12.0+` (`0.4.0+` only with earlier `unifi-agent-mcp` single-operation releases) |
 | **Mode 3: Unsafe Direct ("YOLO")** *(not recommended)* | 17 (9 read + 8 `*_direct`) | Site Admin write key | Disposable labs / single-operator opt-in | None (double opt-in + hard blocks + audit log) |
+
+### Why UniFi Agent MCP?
+
+- **Read-only by default:** starts with 9 diagnostic tools and a **Viewer** API key — zero write tools registered until you opt in.
+- **Hardware passkey 2FA, not prompt-only `confirm=true`:** Mode 2 isolates the Site Admin write key inside `unifi-firewall-executor` and requires a WebAuthn passkey approval via [privilege-broker](https://github.com/mikomiel/privilege-broker) bound to the canonical proposal SHA-256.
+- **Official Integration API v1/v11, hard-blocked:** returns secret-free allowlisted `unifi-read.v1` envelopes and blocks `SYSTEM_DEFINED` rules, default-index (`2147483647`) rules, VLAN/zone deletion, and device unadoption in every mode.
+- **Static Go footprint:** ~10 MiB idle RSS and ~3–4 ms cold start with zero Python runtime overhead.
 
 ## Quick Start (30 seconds)
 
@@ -29,6 +36,16 @@ Read-only mode needs only your controller's Integration API URL and a **Viewer**
 ```
 
 The integration targets the official UniFi Network Integration API — see **UniFi Network → Integrations** on your controller or [Ubiquiti's API guide](https://help.ui.com/hc/en-us/articles/30076656117655-Getting-Started-with-the-Official-UniFi-API).
+
+Client-specific configs for **Claude Code**, **Claude Desktop**, **Cursor**, **VS Code** (`${input:...}` secret prompts), **Codex CLI**, and **OpenCode** are in **[docs/clients.md](docs/clients.md)**.
+
+### Try asking...
+
+- *"Map my UniFi sites, VLANs, firewall zones, switches, and uplinks."*
+- *"Why can't client `192.0.2.42` reach the DNS or web server on the other VLAN? Trace it across devices and firewall policies."*
+- *"Run a read-only firewall audit and highlight broad allow rules, missing logging, and dangling or unused traffic matching lists."*
+- *"Check device health, CPU/memory, uplink rates, and PoE power draw across my switches and access points."*
+- *(Mode 2)* *"Draft a disabled firewall rule request allowing `192.0.2.42` to reach TCP `443` in the target zone pair and give me the passkey approval card."*
 
 ## Install
 
@@ -193,8 +210,13 @@ Set `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` to an integer from `1` to `60` to
 
 **Upgrade ordering:** upgrade `privilege-broker` to `0.12.0+` **before** upgrading `unifi-firewall-executor`. This executor unconditionally sends `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch` on every work, claim, and recovery call, and `privilege-broker < 0.12.0` rejects unknown capability tokens with HTTP `400` on `GET /v1/unifi/work`. Traffic matching list results carry `observed_list_id`, policy results carry `observed_policy_id`, `policy_batch` results carry bounded `batch` details (mutually exclusive with observed IDs; omitted on batch-less `refused`/`failed` results), and reorder results carry no observed ID. Keep `allow_reorder` and `traffic_list_sites` synchronized with the broker's UniFi policy.
 
+## Agent Skill
+
+This repository bundles an Agent Skill at [`skills/unifi-network/SKILL.md`](skills/unifi-network/SKILL.md) with a read-first diagnostic decision tree, sequential zone-pair rules, passkey approval-card formatting, and `uncertain` recovery steps. See [docs/clients.md#agent-skill](docs/clients.md#agent-skill) to load it into Agent Skills–compatible clients.
+
 ## Documentation
 
+- [docs/clients.md](docs/clients.md) — setup guides for Claude Code, Claude Desktop, Cursor, VS Code, Codex CLI, OpenCode, and the bundled Agent Skill.
 - [docs/architecture.md](docs/architecture.md) — trust boundaries, Modes 1–3, protocol contracts, error codes, and measured footprint.
 - [docs/deployment.md](docs/deployment.md) — split-privilege `systemd`, mTLS, `nftables`, and canary verification guide.
 - [docs/unifi-api-reference.md](docs/unifi-api-reference.md) — tool-to-endpoint mapping, degradation rules, and controller quirks.
