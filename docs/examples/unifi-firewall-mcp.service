@@ -9,7 +9,6 @@ Wants=network-online.target
 Type=notify
 User=unifi-firewall-mcp
 Group=unifi-firewall-mcp
-Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=UNIFI_NETWORK_URL=https://controller.example.test/proxy/network/integration
 Environment=UNIFI_NETWORK_PINNED_CERT_FILE=/etc/unifi-agent-mcp/controller-cert.pem
 Environment=UNIFI_NETWORK_API_KEY_FILE=%d/unifi-api-key

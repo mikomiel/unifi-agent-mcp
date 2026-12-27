@@ -8,31 +8,35 @@ Interactive setup guide designed for a user's coding or operations agent (Claude
 
 Follow every rule below without exception:
 
-1. **Default to Mode 1 (Read-Only).** Configure Mode 2 (`privilege-broker 0.12.0+`) only when the user explicitly asks for guarded firewall or traffic-list writes. Never suggest or enable Mode 3 (`--unsafe-direct-writes`) unless the user explicitly asks for disposable-lab YOLO mode and acknowledges the risk.
-2. **Never ask for, read, print, or echo secrets in chat.** Instruct the user to write API keys (`viewer.key`, `write.key`) and bearer tokens directly outside chat using a `chmod 600` file, VS Code `${input:...}`, or `systemd` `LoadCredential=`. Never commit API keys or tokens into `.mcp.json`, `.cursor/mcp.json`, or `.vscode/mcp.json`.
+1. **Default to Mode 1 (Read-Only).** Configure Mode 2 (`privilege-broker` `0.12.0+`) only when the user explicitly asks for guarded firewall or traffic-list writes. Never suggest or enable Mode 3 (`--unsafe-direct-writes`) unless the user explicitly asks for disposable-lab direct mode and acknowledges the risk.
+2. **Never ask for, read, print, or echo secrets in chat.** Instruct the user to write API keys (`viewer.key`, `write.key`), bearer tokens, SSH keys, and proxy tokens (`UNIFI_BROKER_OPERATOR_PROXY_TOKEN`) directly outside chat using a `chmod 600` file, VS Code `${input:...}`, or `systemd` `LoadCredential=`. Never commit credentials into `.mcp.json`, `.cursor/mcp.json`, or `.vscode/mcp.json`.
 3. **Never disable TLS verification.** For self-signed controllers, extract only the single leaf certificate PEM, show `subject`, `issuer`, validity dates, and `SHA-256` fingerprint for explicit human confirmation, and save it to `UNIFI_NETWORK_PINNED_CERT_FILE`.
-4. **Ask before every host-mutating or privileged action:** `sudo`, `useradd`, package installation, `systemd` unit installation, `nftables` rules, and edits to global MCP client config files.
-5. **Preserve Mode 2 credential separation:** `unifi-firewall-mcp` holds only the **Viewer** key and requester mTLS cert/key; `unifi-firewall-executor` holds the **Site Admin** write key, a distinct executor mTLS cert/key, and the pinned `UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE`. Never set both `VAR` and `VAR_FILE` at the same time.
-6. **Verify every step** before reporting setup complete.
+4. **Never trust SSH host keys on first use (no runtime TOFU).** When configuring optional Gateway OS SSH (`v1.2.0+`, planned), require a pre-verified `known_hosts` file before enabling SSH.
+5. **Ask before every host-mutating or privileged action:** `sudo`, `useradd`, package installation, reverse-proxy changes, `systemd` unit installation, `nftables` rules, and edits to global MCP client config files.
+6. **Preserve Mode 2 credential separation:** `unifi-firewall-mcp` holds only the **Viewer** key and requester mTLS cert/key; `unifi-firewall-executor` holds the **Site Admin** write key, a distinct executor mTLS cert/key, and the pinned `UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE`. Never set both `VAR` and `VAR_FILE` at the same time.
+7. **Verify every step** before reporting setup complete.
 
 ## Step 1 — Setup Interview
 
-Ask these 4 short questions before running any command or editing any file:
+Ask these 5 short questions before running any command or editing any file:
 
 1. **MCP client(s):** Claude Code, Claude Desktop, Cursor, VS Code, Codex CLI, or OpenCode?
 2. **OS / deployment target:** macOS, Linux desktop, Linux server (`systemd`), or Windows?
    *(Native Windows wheels are not yet shipped — tracked in issue `#98`. On Windows today, run an MCP client inside WSL2 using the Linux wheel.)*
 3. **Security mode:**
    - **Mode 1 — Read-Only** *(default)*: 9 diagnostic tools, Viewer key only.
-   - **Mode 2 — Passkey 2FA** *(recommended for writes)*: 19 tools via `privilege-broker 0.12.0+` and `unifi-firewall-executor`.
+   - **Mode 2 — Passkey 2FA** *(recommended for writes)*: 19 tools via `privilege-broker` `0.12.0+` and `unifi-firewall-executor`.
    - **Mode 3 — Unsafe Direct ("YOLO")** *(disposable lab only, not recommended)*: 17 tools (`*_direct`), double opt-in required.
 4. **Controller URL and TLS trust:** base Integration API URL (`https://controller.example.test/proxy/network/integration`) and whether it uses a system-trusted CA or a self-signed certificate.
+5. **Optional components (only if requested):**
+   - For Mode 2: do you already run `privilege-broker` `0.12.0+`, or should we walk through deploying it first (Track B-0)?
+   - For Mode 1/2 diagnostics: do you want to plan optional read-only Gateway OS SSH (`v1.2.0+`, planned, disabled by default)?
 
 ## Step 2 — Execute the Matching Setup Track
 
-Use existing client snippets in [clients.md](clients.md), split-privilege setup details in [deployment.md](deployment.md), and blank templates in [`docs/examples/`](examples/) instead of inventing new config formats. All addresses below are synthetic placeholders (`controller.example.test`, `broker.example.test`, `127.0.0.1:8080/mcp`, `192.0.2.x`, `198.51.100.x`).
+Use existing client snippets in [clients.md](clients.md), split-privilege setup details in [deployment.md](deployment.md), upgrade guidance in [upgrading.md](upgrading.md), and blank templates in [`docs/examples/`](examples/) instead of inventing new config formats. All addresses below are synthetic placeholders (`controller.example.test`, `broker.example.test`, `gateway.example.test`, `127.0.0.1:8080/mcp`, `192.0.2.x`, `198.51.100.x`).
 
-### Track A — Local Mode 1 (Read-Only via `uvx`)
+### Track A — Local Mode 1 (Read-Only) + Optional Gateway OS SSH
 
 1. **Check runtime:** confirm `uvx` is installed, then verify the binary version:
 
@@ -40,17 +44,19 @@ Use existing client snippets in [clients.md](clients.md), split-privilege setup 
    uvx unifi-agent-mcp --version
    ```
 
-2. **Optional self-signed TLS leaf pin:** if the controller uses a self-signed certificate, fetch the server leaf certificate (read-only) and show the fingerprint to the user for manual verification before writing any file:
+2. **Optional self-signed TLS leaf pin:**
+   - **Current `v1.1.0` fallback:** fetch the server leaf certificate (read-only) and show the fingerprint to the user for explicit confirmation before writing any permanent file:
 
-   ```sh
-   openssl s_client -showcerts -connect controller.example.test:443 \
-     -servername controller.example.test </dev/null 2>/dev/null \
-     | openssl x509 -out /tmp/unifi-leaf-candidate.pem
-   openssl x509 -in /tmp/unifi-leaf-candidate.pem \
-     -noout -subject -issuer -dates -fingerprint -sha256
-   ```
+     ```sh
+     openssl s_client -showcerts -connect controller.example.test:443 \
+       -servername controller.example.test </dev/null 2>/dev/null \
+       | openssl x509 -out /tmp/unifi-leaf-candidate.pem
+     openssl x509 -in /tmp/unifi-leaf-candidate.pem \
+       -noout -subject -issuer -dates -fingerprint -sha256
+     ```
 
-   After the user confirms the fingerprint matches their controller, move `/tmp/unifi-leaf-candidate.pem` to a permanent readable path (for example `~/.config/unifi-agent-mcp/controller-cert.pem`, mode `0644`) and set `UNIFI_NETWORK_PINNED_CERT_FILE`. Confirm the file holds exactly one `CERTIFICATE` block (not a full chain). Remove the temp file if rejected.
+     After the user confirms the fingerprint matches their controller, move `/tmp/unifi-leaf-candidate.pem` to a permanent readable path (for example `~/.config/unifi-agent-mcp/controller-cert.pem`, mode `0644`) and set `UNIFI_NETWORK_PINNED_CERT_FILE`. Confirm the file holds exactly one `CERTIFICATE` block (not a full chain). Remove the temp file if rejected.
+   - **Planned `v1.2.0+` helper:** `unifi-agent-mcp pin-cert` is planned to replace the manual `openssl` pipeline with interactive fingerprint confirmation and single-leaf validation. Do not assume `pin-cert` exists on `v1.1.0`.
 
 3. **Viewer API key (user action outside chat):** instruct the user to create a read-only **Viewer** key under **UniFi Network → Integrations** and save it without trailing commentary:
 
@@ -63,20 +69,47 @@ Use existing client snippets in [clients.md](clients.md), split-privilege setup 
 
    For VS Code, prefer `"inputs"` with `"password": true` (`${input:unifi_api_key}`) as shown in [clients.md#vs-code](clients.md#vs-code).
 
-4. **Configure the MCP client:** after user confirmation, apply the exact snippet for the chosen client from [clients.md](clients.md). Keep `UNIFI_MCP_READ_TOKEN*`, `UNIFI_MCP_REQUEST_TOKEN*`, and `UNIFI_NETWORK_WRITE_KEY*` unset in Mode 1 (the CLI refuses them with exit code `2`).
+4. **Configure the MCP client (or `systemd` service):**
+   - For local `stdio` clients, apply the exact snippet from [clients.md](clients.md) after user confirmation. Keep `UNIFI_MCP_READ_TOKEN*`, `UNIFI_MCP_REQUEST_TOKEN*`, and `UNIFI_NETWORK_WRITE_KEY*` unset in Mode 1 (startup refuses them with exit code `2`).
+   - For a hardened read-only Linux `systemd` HTTP service, adapt [`docs/examples/unifi-readonly-mcp.service`](examples/unifi-readonly-mcp.service) (loopback default `127.0.0.1:8080`, `Type=notify`, `LoadCredential=`). Because that unit sets `ProtectHome=true` and runs as a dedicated `unifi-readonly-mcp` user, create that system account and place the key at `/etc/unifi-agent-mcp/viewer.key` (mode `0600`, `root:root`) instead of `~/.config/...`; remove `UNIFI_NETWORK_PINNED_CERT_FILE` if the controller uses a system-trusted CA.
 
-5. **Verify:** restart the MCP client and run `unifi_config_map`. Confirm the response contains `"schema": "unifi-read.v1"` and note any `partial`, `truncated`, or `unavailable_relations` values.
+5. **Verify:**
+   - **Current `v1.1.0`:** restart the MCP client and call `unifi_config_map`. Confirm the response contains `"schema":"unifi-read.v1"` and note any `partial`, `truncated`, or `unavailable_relations` values. Over HTTP, `GET http://127.0.0.1:8080/health` returns HTTP `200` with `{"status":"ok","service":"unifi-agent-mcp"}`.
+   - **Planned `v1.2.0+` helpers:** `--check` (offline/preflight validation) and `doctor --json` (structured diagnostics) are planned for `v1.2.0+`. Do not invoke them on `v1.1.0`.
 
    Optionally install the bundled Agent Skill [`skills/unifi-network/SKILL.md`](../skills/unifi-network/SKILL.md) per [clients.md#agent-skill](clients.md#agent-skill).
 
-### Track B — Split-Privilege Mode 2 (`systemd` Linux Server + `privilege-broker 0.12.0+`)
+### Track B-0 — Deploy or Attach `privilege-broker` (`0.12.0+`)
 
-Follow [deployment.md](deployment.md) and [`docs/examples/`](examples/) step by step. Always upgrade or deploy `privilege-broker` to **`0.12.0+` before** deploying `unifi-firewall-executor`.
+Complete this track before Track B. Always deploy or upgrade `privilege-broker` to **`0.12.0+` before** deploying `unifi-firewall-executor` `1.1.0+` (see [upgrading.md](upgrading.md#version-skew-policy)).
 
-1. **Discover UUIDs read-only:** using Track A (`unifi_config_map`), collect `site_id` and `source_zone` / `destination_zone` UUIDs. Admit only intended data zone pairs into `targets`; keep gateway management pairs outside `targets`.
+1. **Deploy or confirm `privilege-broker` `0.12.0+`:**
+   - For a new broker host, follow [`privilege-broker/docs/first-installation.md`](https://github.com/mikomiel/privilege-broker/blob/main/docs/first-installation.md) (pin to a release tag such as `v0.12.0`). Run the broker on a **separate host or VM** with no agent running on it.
+   - On an existing `0.12.0+` broker, verify readiness and updater status using the broker's owning runbooks:
+     - Readiness: `podman exec privilege-broker privilege-broker-state ready` (requires `PVE_BROKER_MONITORING_TOKEN_FILE` configured on the broker; see [`privilege-broker/docs/configuration.md#readiness`](https://github.com/mikomiel/privilege-broker/blob/main/docs/configuration.md#readiness)).
+     - Updates: `/usr/local/lib/privilege-broker-updater/bin/privilege-broker-updater check --pin <FILE> --container <NAME>` (see [`privilege-broker/docs/updater.md`](https://github.com/mikomiel/privilege-broker/blob/main/docs/updater.md); `privilege-broker-updater doctor` shipped in `privilege-broker` `v0.13.0`, see [`docs/upgrading.md#changes-in-0130`](https://github.com/mikomiel/privilege-broker/blob/v0.13.0/docs/upgrading.md#changes-in-0130)).
+2. **Add UniFi reverse-proxy routes (split browser vs mTLS agent ports):**
+   - Adapt [`docs/examples/nginx-unifi-broker.conf`](examples/nginx-unifi-broker.conf) or [`docs/examples/Caddyfile-unifi-broker`](examples/Caddyfile-unifi-broker) for `broker.example.test`.
+   - Keep port `443` (browser) without client certificates: require operator authentication on `^/v1/unifi/requests/[^/]+/(approval|approval/options|denial|status)$`, strip incoming `X-Unifi-Broker-Operator`, inject the trusted header from a root-owned `0600` secret file, and pass `Origin` verbatim.
+   - Keep port `8443` (mTLS agent) with strict client CA verification (`ssl_verify_client on` / `require_and_verify`): forward `Component-Version` and `X-UniFi-Executor-Capabilities`, inject verified identity/source headers, strip `X-Unifi-Broker-Operator`, and return `404` on `/ready`, `/metrics`, and approval pages.
+3. **Configure `UNIFI_BROKER_OPERATOR_PROXY_TOKEN` (user action outside chat):**
+   - Generate a dedicated random secret of at least `32` characters on the broker (`UNIFI_BROKER_OPERATOR_PROXY_TOKEN`) and place the matching header value in the proxy's root-owned `0600` include file (never in git, chat, or shared env files).
+4. **Enroll a WebAuthn passkey:**
+   - Complete passkey enrollment on the configured `PVE_BROKER_ORIGIN` (`https://broker.example.test/v1/broker/enroll/<ENROLLMENT_ID>`), confirm sign-in works at `/`, then set `PVE_BROKER_ENROLLMENT_ENABLED=false` and restart the broker service.
+5. **Issue distinct mTLS credentials and export public trust files:**
+   - Issue **separate** client certificates/keys signed by the broker's private CA for `unifi-firewall-mcp` and `unifi-firewall-executor`.
+   - Copy `broker-ca.pem` and the broker's OpenSSH Ed25519 signing public key (`broker-signing.pub`, starting with `ssh-ed25519`) to `/etc/unifi-agent-mcp/` on the Mode 2 host (`0644`).
+
+### Track B — Split-Privilege Mode 2 (`unifi-firewall-mcp` + `unifi-firewall-executor`)
+
+Follow [deployment.md](deployment.md) and [`docs/examples/`](examples/) step by step.
+
+1. **Discover UUIDs read-only:**
+   - **Current `v1.1.0`:** using Track A (`unifi_config_map`), collect `site_id` and `source_zone` / `destination_zone` UUIDs. Admit only intended data zone pairs into `targets`; keep gateway management pairs outside `targets`.
+   - **Planned `v1.2.0+` helper:** `init-scope` is planned to scaffold `scope.json` and matching `privilege-broker-unifi-policy.json` interactively from read-only controller discovery. On `v1.1.0`, author both files from the examples below.
 2. **Create OS accounts and install a pinned release** (confirm before running `sudo`):
    - Create `unifi-firewall-mcp` and `unifi-firewall-executor` system users (`nologin`, no home dir).
-   - Install one exact version via `uv tool install unifi-agent-mcp==X.Y.Z` (or verify downloaded GitHub release wheels with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify ... --repo mikomiel/unifi-agent-mcp`).
+   - Install one exact version via `uv tool install unifi-agent-mcp==X.Y.Z` (or verify downloaded GitHub release wheels with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify unifi_agent_mcp-X.Y.Z-*.whl --repo mikomiel/unifi-agent-mcp`).
    - Confirm `unifi-agent-mcp --version` and `unifi-firewall-executor --version`.
 3. **Provision credentials outside chat (user action):**
    - `viewer.key` (Viewer API key) and `write.key` (Network Site Admin API key), stored `root:root 0600` under `/etc/unifi-agent-mcp/` and projected with `systemd >= 250` `LoadCredential=`.
@@ -91,10 +124,12 @@ Follow [deployment.md](deployment.md) and [`docs/examples/`](examples/) step by 
    - **Isolated approval-endpoint mode (`UNIFI_MCP_ISOLATED_APPROVAL=1`):** omits MCP bearer tokens for clients that cannot send `Authorization` headers; forbids every `UNIFI_MCP_*_TOKEN*` variable. Restrict access with host firewall rules ([`docs/examples/unifi-firewall-mcp.nft`](examples/unifi-firewall-mcp.nft)) or a proxy; non-loopback binds also require `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`.
 6. **Install `systemd` units:** adapt [`docs/examples/unifi-firewall-mcp.service`](examples/unifi-firewall-mcp.service) and [`docs/examples/unifi-firewall-executor.service`](examples/unifi-firewall-executor.service). Set `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` (`1`–`60`) for continuous daemon mode, or leave unset for one-shot drain (e.g., via a timer).
 7. **Verify before declaring done:**
-   - `GET http://127.0.0.1:8080/health` returns HTTP `200` with `{"status": "ok", "service": "unifi-agent-mcp"}`.
-   - Tool inventory returns **19 tools** on the request endpoint (or **9 tools** with `UNIFI_MCP_READ_TOKEN`).
-   - One-shot `unifi-firewall-executor` drain exits `0` on an empty queue.
-   - Run one harmless canary: queue a disabled rule via `unifi_firewall_create_request`, approve via passkey, confirm `UNIFI_VERIFIED`, then delete the canary via `unifi_firewall_delete_request` + passkey approval.
+   - **Current `v1.1.0` checks:**
+     - `GET http://127.0.0.1:8080/health` returns HTTP `200` with `{"status":"ok","service":"unifi-agent-mcp"}`.
+     - Tool inventory returns **19 tools** on the request endpoint (or **9 tools** with `UNIFI_MCP_READ_TOKEN`).
+     - One-shot `unifi-firewall-executor` drain exits `0` on an empty queue.
+     - Run one harmless canary: queue a disabled rule via `unifi_firewall_create_request`, approve via passkey, confirm `UNIFI_VERIFIED`, then delete the canary via `unifi_firewall_delete_request` + passkey approval.
+   - **Planned `v1.2.0+` helpers:** `--check` and `doctor` are planned to automate config, TLS, scope, and broker-connectivity preflight checks before running the canary. Do not invoke them on `v1.1.0`.
 
 ### Track C — Disposable Lab Mode 3 (`--unsafe-direct-writes`, Not Recommended)
 
@@ -105,6 +140,17 @@ Configure Mode 3 **only** if the user explicitly opts into disposable-lab direct
 3. Ensure `UNIFI_BROKER_URL`, `UNIFI_MCP_ISOLATED_APPROVAL=1`, and all `UNIFI_MCP_*_TOKEN*` variables are **unset** (startup refuses them with exit code `2`).
 4. Verify the unmistakable startup warning appears on `stderr`, the server exposes **17 tools** (9 read + 8 `*_direct`), and attempts emit single-line JSON `unifi.direct.outcome` records on `stderr`.
 
+### Optional Module — Read-Only Gateway OS SSH (`v1.2.0+`, Planned)
+
+> **Status:** Planned for `v1.2.0+` — **not implemented in `v1.1.0`**, and **disabled by default** when shipped.
+
+When implemented, optional read-only Gateway OS SSH inspection will follow these rules:
+
+- Configured via `UNIFI_GATEWAY_SSH_*` environment variables (placeholder layout is commented out in [`docs/examples/unifi-readonly-mcp.service`](examples/unifi-readonly-mcp.service)).
+- **Strict `known_hosts` pinning:** requires a pre-verified host key file (`UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE`) with **zero runtime TOFU** (`StrictHostKeyChecking=yes` semantics; unknown or changed host keys fail closed).
+- **Least privilege:** uses a dedicated read-only SSH account and key (`LoadCredential=` / `0600` file), strictly separate from the UniFi Integration API keys.
+- **Opt-in only:** leaving `UNIFI_GATEWAY_SSH_*` unset keeps zero SSH code paths active.
+
 ## Step 3 — Troubleshooting Quick Reference
 
 | Symptom / Code | Likely Cause | Fix |
@@ -113,6 +159,9 @@ Configure Mode 3 **only** if the user explicitly opts into disposable-lab direct
 | `UNIFI_API_NOT_CONFIGURED` or HTTP `404` | Wrong `UNIFI_NETWORK_URL` base path or plain HTTP | Use `https://<controller>/proxy/network/integration` with no query string or fragment. |
 | `UNIFI_TLS_FAILED` | Untrusted self-signed cert, chain PEM instead of leaf, or expired pin | Save exactly **one** unexpired leaf `CERTIFICATE` block in `UNIFI_NETWORK_PINNED_CERT_FILE`. |
 | HTTP `401` on Mode 2 `/mcp` | Missing or wrong `Authorization: Bearer <token>` | Send `UNIFI_MCP_REQUEST_TOKEN` (19 tools) or `UNIFI_MCP_READ_TOKEN` (9 tools), unless `UNIFI_MCP_ISOLATED_APPROVAL=1` is intended. |
-| `UNIFI_BROKER_UNSUPPORTED` or HTTP `400` on `GET /v1/unifi/work` | `privilege-broker` older than `0.12.0` | Upgrade `privilege-broker` to `0.12.0+` before running `unifi-firewall-executor` `1.1.0+`. |
+| `UNIFI_BROKER_UNSUPPORTED` or HTTP `400` on `GET /v1/unifi/work` | `privilege-broker` older than `0.12.0` | Upgrade `privilege-broker` to `0.12.0+` before running `unifi-firewall-executor` `1.1.0+` (see [upgrading.md](upgrading.md)). |
+| `UNIFI_BROKER_CONFIG: ComponentVersion` | Invalid build-time version string passed to `broker.Config.ComponentVersion` | Rebuild with a `1`–`64` character ASCII version matching `^[A-Za-z0-9._+/!-]{1,64}$` (no spaces or control characters). |
+| `Component-Version` missing or shown as `unknown` in broker | Proxy stripped header, or broker does not yet recognize UniFi component names | Forward `Component-Version` on port `8443` (see [nginx](examples/nginx-unifi-broker.conf) / [Caddy](examples/Caddyfile-unifi-broker)). Current released `privilege-broker` (`v0.12.0` / `v0.13.0`) accepts the header safely without rejecting requests, tracks only `bridge`/`worker`, and maps `unifi-mcp`/`unifi-executor` to `unknown` until a later broker release adds them. |
+| HTTP `403` on UniFi approval page or passkey decision | Missing/duplicated `X-Unifi-Broker-Operator`, mismatched `UNIFI_BROKER_OPERATOR_PROXY_TOKEN`, or altered `Origin` | Ensure port `443` strips caller `X-Unifi-Broker-Operator`, injects the single secret header only after operator auth, and passes `Origin` unchanged. |
 
 For certificate/key rotation, `UNIFI_POLICY_CHANGED` drift, `UNIFI_READBACK_UNVERIFIED`, or `UNIFI_BATCH_PARTIAL_UNCERTAIN` recovery, see [runbooks.md](runbooks.md).
