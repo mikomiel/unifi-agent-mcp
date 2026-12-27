@@ -14,6 +14,7 @@ import (
 
 	"github.com/mikomiel/unifi-agent-mcp/internal/broker"
 	"github.com/mikomiel/unifi-agent-mcp/internal/firewall"
+	"github.com/mikomiel/unifi-agent-mcp/internal/gatewayssh"
 	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
 	"github.com/mikomiel/unifi-agent-mcp/internal/runtime"
 	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
@@ -71,6 +72,7 @@ type loadedConfig struct {
 	writeAPI         *unifi.Client
 	ctrl             *firewall.Controller
 	broker           *broker.Client
+	gatewaySSH       *gatewayssh.Client
 }
 
 func (c *loadedConfig) close() {
@@ -148,16 +150,29 @@ func loadConfig(flags cliFlags, env runtime.Env) (loadedConfig, error) {
 	}
 
 	scopePath := strings.TrimSpace(runtime.EnvGet(env, "UNIFI_FIREWALL_SCOPE_FILE"))
-	if flags.unsafeDirectWrites {
-		return loadDirectConfig(flags, env, isolated, allowUnauth, host, port, scopePath)
+	var cfg loadedConfig
+	switch {
+	case flags.unsafeDirectWrites:
+		cfg, err = loadDirectConfig(flags, env, isolated, allowUnauth, host, port, scopePath)
+	case scopePath == "":
+		cfg, err = loadReadOnlyConfig(env, isolated, allowUnauth, host, port)
+	case isolated:
+		cfg, err = loadApprovalIsolatedConfig(env, allowUnauth, host, port, scopePath)
+	default:
+		cfg, err = loadApprovalBearerConfig(env, allowUnauth, host, port, scopePath)
 	}
-	if scopePath == "" {
-		return loadReadOnlyConfig(env, isolated, allowUnauth, host, port)
+	if err != nil {
+		return loadedConfig{}, err
 	}
-	if isolated {
-		return loadApprovalIsolatedConfig(env, allowUnauth, host, port, scopePath)
+	sshCfg, sshEnabled, err := gatewayssh.ConfigFromEnv(env)
+	if err != nil {
+		cfg.close()
+		return loadedConfig{}, err
 	}
-	return loadApprovalBearerConfig(env, allowUnauth, host, port, scopePath)
+	if sshEnabled {
+		cfg.gatewaySSH = gatewayssh.NewClient(*sshCfg)
+	}
+	return cfg, nil
 }
 
 func loadDirectConfig(flags cliFlags, env runtime.Env, isolated, allowUnauth bool, host string, port int, scopePath string) (loadedConfig, error) {

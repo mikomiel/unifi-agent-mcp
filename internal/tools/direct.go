@@ -40,13 +40,14 @@ func NewDirectServer(impl *mcp.Implementation, backend Backend) (*mcp.Server, er
 		return nil, unifi.NewError(unifi.CodeMCPConfig, "direct mode requires a controller and forbids a broker client")
 	}
 	server := mcp.NewServer(impl, &mcp.ServerOptions{
-		Instructions: DirectInstructions,
+		Instructions: instructionsWithGatewaySSH(DirectInstructions, backend),
 		Capabilities: &mcp.ServerCapabilities{
 			Tools:   &mcp.ToolCapabilities{},
 			Prompts: &mcp.PromptCapabilities{},
 		},
 	})
 	registerDiagnosticTools(server, backend)
+	registerGatewaySSHTools(server, backend)
 	registerDirectTools(server, backend)
 	registerPrompts(server, promptModeDirect)
 	return server, nil
