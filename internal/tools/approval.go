@@ -33,8 +33,8 @@ func ApprovalToolNames() []string {
 	return slices.Clone(approvalToolNames)
 }
 
-// NewApprovalServer returns an MCP server exposing the 9 read-only diagnostic tools
-// plus the 10 Mode 2 approval proposal, status, and request listing tools (19 total).
+// NewApprovalServer returns an MCP server exposing the 11 read-only diagnostic tools
+// plus the 10 Mode 2 approval proposal, status, and request listing tools (21 total).
 func NewApprovalServer(impl *mcp.Implementation, backend Backend) (*mcp.Server, error) {
 	if backend.Controller == nil || backend.Broker == nil {
 		return nil, unifi.NewError(unifi.CodeMCPConfig, "approval mode requires controller and broker clients")
@@ -65,31 +65,31 @@ func reasonProp() map[string]any {
 		"type":        "string",
 		"minLength":   1,
 		"maxLength":   500,
-		"description": "Human-readable reason for the proposed change (1-500 characters).",
+		"description": "Change reason.",
 	}
 }
 
 func createInputSchema() map[string]any {
 	return objectSchema(map[string]any{
-		"site_id": stringIDProp("Target UniFi site UUID."),
-		"rule":    policyCreateRuleSchema("Firewall policy fields for a new user-defined rule (omit enabled; created disabled)."),
+		"site_id": stringIDProp("Site UUID."),
+		"rule":    policyCreateRuleSchema("New rule (omit enabled)."),
 		"reason":  reasonProp(),
 	}, []string{"site_id", "rule", "reason"})
 }
 
 func updateInputSchema() map[string]any {
 	return objectSchema(map[string]any{
-		"site_id":   stringIDProp("Target UniFi site UUID."),
-		"policy_id": stringIDProp("Target user-defined firewall policy UUID."),
-		"edit":      policyEditSchema("Partial firewall policy edit object; fields listed in clear cannot be replaced."),
+		"site_id":   stringIDProp("Site UUID."),
+		"policy_id": stringIDProp("Policy UUID."),
+		"edit":      policyEditSchema("Partial edit."),
 		"reason":    reasonProp(),
 	}, []string{"site_id", "policy_id", "edit", "reason"})
 }
 
 func deleteInputSchema() map[string]any {
 	return objectSchema(map[string]any{
-		"site_id":   stringIDProp("Target UniFi site UUID."),
-		"policy_id": stringIDProp("Target user-defined firewall policy UUID."),
+		"site_id":   stringIDProp("Site UUID."),
+		"policy_id": stringIDProp("Policy UUID."),
 		"reason":    reasonProp(),
 	}, []string{"site_id", "policy_id", "reason"})
 }
@@ -100,9 +100,9 @@ func reorderInputSchema() map[string]any {
 		"items": map[string]any{"type": "string", "minLength": 1},
 	}
 	return objectSchema(map[string]any{
-		"site_id":          stringIDProp("Target UniFi site UUID."),
-		"source_zone":      stringIDProp("Source firewall zone UUID."),
-		"destination_zone": stringIDProp("Destination firewall zone UUID."),
+		"site_id":          stringIDProp("Site UUID."),
+		"source_zone":      stringIDProp("Source zone UUID."),
+		"destination_zone": stringIDProp("Dest zone UUID."),
 		"order": objectSchema(map[string]any{
 			"beforeSystemDefined": stringList,
 			"afterSystemDefined":  stringList,
@@ -121,23 +121,23 @@ func batchInputSchema() map[string]any {
 		"client_ref": map[string]any{
 			"type":        []string{"string", "null"},
 			"pattern":     `^ref:[a-z0-9][a-z0-9_-]{0,59}$`,
-			"description": "Optional symbolic placeholder (required when after_order is provided).",
+			"description": "Placeholder for after_order.",
 		},
-		"rule": policyCreateRuleSchema("Firewall policy fields for a new disabled user-defined rule (omit enabled)."),
+		"rule": policyCreateRuleSchema("New rule (omit enabled)."),
 	}, []string{"op", "rule"})
 	updateStep := objectSchema(map[string]any{
 		"op":        map[string]any{"type": "string", "const": policy.OpUpdate},
-		"policy_id": stringIDProp("Target user-defined firewall policy UUID."),
-		"edit":      policyEditSchema("Partial firewall policy edit object."),
+		"policy_id": stringIDProp("Policy UUID."),
+		"edit":      policyEditSchema("Partial edit."),
 	}, []string{"op", "policy_id", "edit"})
 	deleteStep := objectSchema(map[string]any{
 		"op":        map[string]any{"type": "string", "const": policy.OpDelete},
-		"policy_id": stringIDProp("Target user-defined firewall policy UUID."),
+		"policy_id": stringIDProp("Policy UUID."),
 	}, []string{"op", "policy_id"})
 	return objectSchema(map[string]any{
-		"site_id":          stringIDProp("Target UniFi site UUID."),
-		"source_zone":      stringIDProp("Source firewall zone UUID."),
-		"destination_zone": stringIDProp("Destination firewall zone UUID."),
+		"site_id":          stringIDProp("Site UUID."),
+		"source_zone":      stringIDProp("Source zone UUID."),
+		"destination_zone": stringIDProp("Dest zone UUID."),
 		"steps": map[string]any{
 			"type":     "array",
 			"minItems": 1,
@@ -145,7 +145,7 @@ func batchInputSchema() map[string]any {
 			"items": map[string]any{
 				"oneOf": []any{createStep, updateStep, deleteStep},
 			},
-			"description": "Ordered policy mutation steps (1-20) within the target zone pair.",
+			"description": "1-20 steps.",
 		},
 		"after_order": map[string]any{
 			"type":                 []string{"object", "null"},
@@ -155,7 +155,7 @@ func batchInputSchema() map[string]any {
 				"beforeSystemDefined": stringList,
 				"afterSystemDefined":  stringList,
 			},
-			"description": "Optional final policy ordering referencing surviving UUIDs and ref: placeholders.",
+			"description": "Final order.",
 		},
 		"reason": reasonProp(),
 	}, []string{"site_id", "source_zone", "destination_zone", "steps", "reason"})
@@ -163,25 +163,25 @@ func batchInputSchema() map[string]any {
 
 func listCreateInputSchema() map[string]any {
 	return objectSchema(map[string]any{
-		"site_id":      stringIDProp("Target UniFi site UUID."),
-		"traffic_list": trafficListBodySchema("Traffic matching list body with name, type, and items."),
+		"site_id":      stringIDProp("Site UUID."),
+		"traffic_list": trafficListBodySchema("List body."),
 		"reason":       reasonProp(),
 	}, []string{"site_id", "traffic_list", "reason"})
 }
 
 func listUpdateInputSchema() map[string]any {
 	return objectSchema(map[string]any{
-		"site_id":      stringIDProp("Target UniFi site UUID."),
-		"list_id":      stringIDProp("Target traffic matching list UUID."),
-		"traffic_list": trafficListBodySchema("Replacement traffic matching list body (type cannot change)."),
+		"site_id":      stringIDProp("Site UUID."),
+		"list_id":      stringIDProp("List UUID."),
+		"traffic_list": trafficListBodySchema("New body (same type)."),
 		"reason":       reasonProp(),
 	}, []string{"site_id", "list_id", "traffic_list", "reason"})
 }
 
 func listDeleteInputSchema() map[string]any {
 	return objectSchema(map[string]any{
-		"site_id": stringIDProp("Target UniFi site UUID."),
-		"list_id": stringIDProp("Target unreferenced traffic matching list UUID."),
+		"site_id": stringIDProp("Site UUID."),
+		"list_id": stringIDProp("Unreferenced list UUID."),
 		"reason":  reasonProp(),
 	}, []string{"site_id", "list_id", "reason"})
 }

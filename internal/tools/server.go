@@ -29,7 +29,7 @@ import (
 const ServerInstructions = ReadOnlyInstructions
 
 // ReadOnlyInstructions guides MCP clients connected to Mode 1 (read-only).
-const ReadOnlyInstructions = "Mode 1 (Read-Only): inspect UniFi Network via 9 read-only tools returning allowlisted unifi-read.v1 envelopes (no write tools registered). Start with unifi_config_map, then use unifi_trace_endpoint, unifi_firewall_policies (pass both source_zone_id and destination_zone_id to inspect site.ordering), unifi_audit_firewall, unifi_traffic_matching_lists, unifi_device_health, unifi_wan_vpn_status, or unifi_wifi_and_dns. Always state explicitly when partial, truncated, or unavailable_relations limit conclusions. Present any recommended changes as manual proposals for the operator."
+const ReadOnlyInstructions = "Mode 1 (Read-Only): inspect UniFi Network via 11 read-only tools returning allowlisted unifi-read.v1 envelopes (no write tools registered). Start with unifi_config_map or unifi_audit_gateway, then use unifi_trace_endpoint, unifi_firewall_policies (pass both source_zone_id and destination_zone_id to inspect site.ordering), unifi_audit_firewall, unifi_acl_rules, unifi_traffic_matching_lists, unifi_device_health, unifi_wan_vpn_status, or unifi_wifi_and_dns. Always state explicitly when partial, truncated, or unavailable_relations limit conclusions. Present any recommended changes as manual proposals for the operator."
 
 // ApprovalInstructions guides MCP clients connected to Mode 2 (passkey 2FA via privilege-broker).
 const ApprovalInstructions = "Mode 2 (Passkey Approval via privilege-broker): inspect live state read-first and report any partial, truncated, or unavailable_relations before proposing changes. Proposal tools (*_request) never write directly to the controller; they queue a WebAuthn passkey approval request and return request_id and approval_url. Omit enabled on rule creation (new rules always start disabled), remember reportFlowEnabled defaults to true when omitted/cleared, and submit only one in-flight change per zone pair (or use unifi_firewall_batch_request with privilege-broker 0.12.0+). Present a concise summary with approval_url and remind the operator nothing was written yet. Track outcomes via unifi_firewall_request_status or unifi_firewall_list_requests. Never blindly resubmit after UNIFI_READBACK_UNVERIFIED, UNIFI_BATCH_PARTIAL_UNCERTAIN, or unknown broker outcomes."
@@ -65,7 +65,7 @@ func (b Backend) now() time.Time {
 	return time.Now().UTC()
 }
 
-// NewReadOnlyServer returns an MCP server exposing only the 9 read-only diagnostic tools.
+// NewReadOnlyServer returns an MCP server exposing only the 11 read-only diagnostic tools.
 func NewReadOnlyServer(impl *mcp.Implementation, backend Backend) *mcp.Server {
 	server := mcp.NewServer(impl, &mcp.ServerOptions{
 		Instructions: ReadOnlyInstructions,

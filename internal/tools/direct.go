@@ -33,8 +33,8 @@ func DirectToolNames() []string {
 	return slices.Clone(directToolNames)
 }
 
-// NewDirectServer returns an MCP server exposing the 9 read-only diagnostic tools
-// plus the 8 explicitly enabled Mode 3 direct firewall and traffic-list mutation tools (17 total).
+// NewDirectServer returns an MCP server exposing the 11 read-only diagnostic tools
+// plus the 8 explicitly enabled Mode 3 direct firewall and traffic-list mutation tools (19 total).
 func NewDirectServer(impl *mcp.Implementation, backend Backend) (*mcp.Server, error) {
 	if backend.Controller == nil || backend.Broker != nil {
 		return nil, unifi.NewError(unifi.CodeMCPConfig, "direct mode requires a controller and forbids a broker client")

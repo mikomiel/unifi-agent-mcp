@@ -6,8 +6,10 @@
       "profile": "readonly-stdio",
       "expect_tools": {
         "$exact": [
+          "unifi_acl_rules",
           "unifi_active_clients",
           "unifi_audit_firewall",
+          "unifi_audit_gateway",
           "unifi_config_map",
           "unifi_device_health",
           "unifi_firewall_policies",
@@ -354,6 +356,53 @@
       "expect": {"schema": "unifi-read.v1", "partial": true, "unavailable_relations": {"$exact": ["acl_rules"]}}
     },
     {
+      "id": "reads:acl-rules-allowlisted",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_acl_rules",
+      "args": {"site_id": "${SITE_ID}", "enabled": true},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "truncated": false,
+        "unavailable_relations": {"$exact": []},
+        "totals": {"sites": 1, "acl_rules": 1},
+        "sites": [{
+          "id": "${SITE_ID}",
+          "acl_rules": [{
+            "id": "a6000000-0000-4000-8000-000000000001",
+            "name": "Allow Workstation ACL",
+            "enabled": true,
+            "index": 10000,
+            "type": "IPV4",
+            "action": "ALLOW"
+          }],
+          "totals": {"acl_rules": 1, "matching_acl_rules": 1}
+        }],
+        "$absent_keys_recursive": ["unlisted_acl_field"]
+      }
+    },
+    {
+      "id": "reads:audit-gateway-findings",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "tool": "unifi_audit_gateway",
+      "args": {"site_id": "${SITE_ID}"},
+      "expect": {
+        "schema": "unifi-read.v1",
+        "partial": false,
+        "unavailable_relations": {"$exact": []},
+        "summary": {"high": 2, "warning": 3, "info": 1, "total": 6},
+        "categories": {
+          "firewall_hygiene": {"status": "high", "high": 2, "warning": 1, "info": 1},
+          "segmentation_logging": {"status": "warning", "high": 0, "warning": 2, "info": 0},
+          "physical_devices": {"status": "pass", "high": 0, "warning": 0, "info": 0},
+          "wifi_dns": {"status": "pass", "high": 0, "warning": 0, "info": 0},
+          "wan_vpn": {"status": "pass", "high": 0, "warning": 0, "info": 0}
+        }
+      }
+    },
+    {
       "id": "reads:ergonomics-titles-instructions-and-prompts",
       "kind": "mcp_tool",
       "profile": "readonly-stdio",
@@ -362,8 +411,13 @@
       "expect_prompts": {
         "$exact": [
           "audit-firewall",
+          "audit-gateway",
+          "audit-iot-segmentation",
+          "audit-vpn-isolation",
+          "audit-wifi-and-physical",
           "device-health-check",
           "plan-firewall-change",
+          "plan-mode2-migration",
           "trace-client"
         ]
       }
