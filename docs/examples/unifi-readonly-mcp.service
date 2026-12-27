@@ -1,0 +1,49 @@
+# Hardened read-only Mode 1 UniFi Network MCP server (HTTP loopback default).
+# Holds ONLY the read-only Viewer API key; exposes 9 diagnostic tools and no writes.
+# For remote clients, place a TLS reverse proxy in front of 127.0.0.1:8080, or
+# isolate a non-loopback bind behind an nftables allowlist and explicitly set
+# UNIFI_MCP_ALLOW_UNAUTHENTICATED=1. Mode 1 refuses UNIFI_MCP_*_TOKEN* and
+# UNIFI_NETWORK_WRITE_KEY* variables at startup (exit code 2).
+[Unit]
+Description=UniFi read-only Network MCP server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=unifi-readonly-mcp
+Group=unifi-readonly-mcp
+Environment=UNIFI_NETWORK_URL=https://controller.example.test/proxy/network/integration
+Environment=UNIFI_NETWORK_PINNED_CERT_FILE=/etc/unifi-agent-mcp/controller-cert.pem
+Environment=UNIFI_NETWORK_API_KEY_FILE=%d/unifi-api-key
+Environment=UNIFI_MCP_TRANSPORT=streamable-http
+Environment=UNIFI_MCP_HOST=127.0.0.1
+Environment=UNIFI_MCP_PORT=8080
+LoadCredential=unifi-api-key:/etc/unifi-agent-mcp/viewer.key
+
+# Optional read-only Gateway OS SSH (planned for v1.2.0+, disabled by default).
+# Requires strict known_hosts pinning (zero runtime TOFU) and a dedicated
+# read-only SSH account/key. Uncomment only on releases implementing
+# UNIFI_GATEWAY_SSH_* support:
+# Environment=UNIFI_GATEWAY_SSH_HOST=gateway.example.test
+# Environment=UNIFI_GATEWAY_SSH_USER=unifi-readonly
+# Environment=UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE=/etc/unifi-agent-mcp/gateway_known_hosts
+# Environment=UNIFI_GATEWAY_SSH_KEY_FILE=%d/gateway-ssh-key
+# LoadCredential=gateway-ssh-key:/etc/unifi-agent-mcp/gateway_ed25519
+
+ExecStart=/usr/local/bin/unifi-agent-mcp
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5
+WatchdogSec=120s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

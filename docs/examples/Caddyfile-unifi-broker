@@ -1,0 +1,182 @@
+# Sample TLS frontend for privilege-broker with UniFi approval routes (Caddy).
+# Equivalent to nginx-unifi-broker.conf in this directory.
+#
+# Security invariants (the broker on 127.0.0.1:8940 trusts these proxy headers):
+# - "header_up -*" strips every client header before setting explicit allowlisted headers.
+# - Caddy emits an empty header when an optional placeholder is absent; each "vars"
+#   pair deletes headers the client did not send. Keep one pair per optional header.
+# - Chunked request bodies are refused (HTTP 411) so client trailers are never forwarded.
+# - Never expose /ready or /metrics on either listener.
+{
+	admin off
+	persist_config off
+	auto_https off
+	ocsp_stapling off
+	default_bind tcp4/0.0.0.0
+	servers {
+		protocols h1
+		max_header_size 32KB
+		timeouts {
+			read_header 60s
+			read_body 60s
+			write 120s
+			idle 75s
+		}
+	}
+}
+
+(backend) {
+	compression off
+	dial_timeout 60s
+	response_header_timeout 60s
+	read_timeout 60s
+	write_timeout 60s
+}
+
+# Browser listener (port 443): operator WebAuthn approvals and console.
+# No client certificate is requested here, so no agent identity reaches the broker.
+:443 {
+	tls /etc/caddy/broker/server-cert.pem /etc/caddy/broker/server-key.pem
+
+	# UniFi approval page, status poll, options, approval, and denial routes.
+	# Create both imported files outside git (root-owned, mode 0600) so startup
+	# fails closed until operator auth and the proxy token are configured:
+	# - /etc/caddy/broker/unifi-operator-auth.caddy: forward_auth or basic_auth block
+	# - /etc/caddy/broker/unifi-operator-header.caddy:
+	#     header_up X-Unifi-Broker-Operator "<32+-char-random-secret>"
+	#   (must match UNIFI_BROKER_OPERATOR_PROXY_TOKEN on the broker)
+	@unifi_browser path_regexp ^/v1/unifi/requests/[^/]+/(approval|approval/options|denial|status)$
+	handle @unifi_browser {
+		@unifi_chunked header Transfer-Encoding *
+		respond @unifi_chunked 411
+		request_body {
+			max_size 256KiB
+		}
+		import /etc/caddy/broker/unifi-operator-auth.caddy
+
+		@no_unifi_origin not header_regexp Origin .
+		vars @no_unifi_origin no_origin Origin
+		@no_unifi_cookie not header_regexp Cookie .
+		vars @no_unifi_cookie no_cookie Cookie
+		@no_unifi_type not header_regexp Content-Type .
+		vars @no_unifi_type no_type Content-Type
+
+		reverse_proxy 127.0.0.1:8940 {
+			request_buffers 257KiB
+			transport http {
+				import backend
+			}
+			header_up -*
+			header_up User-Agent ""
+			header_up Host {host}
+			header_up Origin {header.Origin}
+			header_up Cookie {header.Cookie}
+			header_up Content-Type {header.Content-Type}
+			header_up X-Broker-Client-Address {remote_host}
+			import /etc/caddy/broker/unifi-operator-header.caddy
+			header_up -{vars.no_origin}
+			header_up -{vars.no_cookie}
+			header_up -{vars.no_type}
+		}
+	}
+
+	# Operator console, Security page, enrollment/registration, and PVE approvals.
+	# X-Unifi-Broker-Operator is stripped by "header_up -*" and not injected here.
+	@browser path_regexp ^/(security)?$|^/v1/operator/|^/v1/broker/(enroll/|enrollments/|register$|registrations/)|^/v1/broker/requests/[^/]+/(approval|approval/options|denial|status)$
+	handle @browser {
+		@chunked header Transfer-Encoding *
+		respond @chunked 411
+		request_body {
+			max_size 256KiB
+		}
+		@no_origin not header_regexp Origin .
+		vars @no_origin no_origin Origin
+		@no_cookie not header_regexp Cookie .
+		vars @no_cookie no_cookie Cookie
+		@no_type not header_regexp Content-Type .
+		vars @no_type no_type Content-Type
+
+		reverse_proxy 127.0.0.1:8940 {
+			request_buffers 257KiB
+			transport http {
+				import backend
+			}
+			header_up -*
+			header_up User-Agent ""
+			header_up Host {host}
+			header_up Origin {header.Origin}
+			header_up Cookie {header.Cookie}
+			header_up Content-Type {header.Content-Type}
+			header_up X-Broker-Client-Address {remote_host}
+			header_up -{vars.no_origin}
+			header_up -{vars.no_cookie}
+			header_up -{vars.no_type}
+		}
+	}
+
+	# Block agent routes, /ready, /metrics, and everything else.
+	handle {
+		respond 404
+	}
+}
+
+# Agent mTLS listener (port 8443): unifi-firewall-mcp and unifi-firewall-executor.
+# Caddy terminates the TLS handshake if the client lacks a valid certificate from
+# the broker's private CA.
+:8443 {
+	tls /etc/caddy/broker/server-cert.pem /etc/caddy/broker/server-key.pem {
+		# Use a dedicated private CA that signs ONLY agent certificates for this broker.
+		# Never use a public CA or a weaker client_auth mode.
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/broker/broker-ca.pem
+		}
+	}
+
+	# UniFi requester and executor API routes only.
+	# If this broker also serves PVE agents, add the PVE matcher and forwarded headers
+	# from privilege-broker/examples/frontend/Caddyfile.
+	@unifi_agent path_regexp ^/v1/unifi/(work|requests|requests/[^/]+|requests/[^/]+/(claim|recovery|result))$
+	handle @unifi_agent {
+		@agent_chunked header Transfer-Encoding *
+		respond @agent_chunked 411
+		request_body {
+			max_size 256KiB
+		}
+		@no_type not header_regexp Content-Type .
+		vars @no_type no_type Content-Type
+		# Optional metadata forwarded for broker visibility (never used for authorization).
+		@no_component not header_regexp Component-Version .
+		vars @no_component no_component Component-Version
+		# Required by privilege-broker 0.12.0+ for reorder, traffic_list, and policy_batch.
+		@no_caps not header_regexp X-UniFi-Executor-Capabilities .
+		vars @no_caps no_caps X-UniFi-Executor-Capabilities
+
+		reverse_proxy 127.0.0.1:8940 {
+			request_buffers 257KiB
+			transport http {
+				import backend
+			}
+			header_up -*
+			header_up User-Agent ""
+			header_up Host {host}
+			header_up Content-Type {header.Content-Type}
+			header_up Component-Version {header.Component-Version}
+			header_up X-UniFi-Executor-Capabilities {header.X-UniFi-Executor-Capabilities}
+			# Put each attribute in the client certificate subject at most once,
+			# ordered O, OU, CN in ASCII, so Caddy formats it identically to nginx.
+			# Never sign a subject chosen by an agent.
+			header_up X-Pve-Broker-Mtls-Identity {http.request.tls.client.subject}
+			header_up X-Pve-Broker-Mtls-Source-Ip {remote_host}
+			header_up X-Broker-Client-Address {remote_host}
+			header_up -{vars.no_type}
+			header_up -{vars.no_component}
+			header_up -{vars.no_caps}
+		}
+	}
+
+	# Block browser approval pages, /ready, /metrics, and everything else.
+	handle {
+		respond 404
+	}
+}
