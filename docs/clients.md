@@ -45,7 +45,7 @@ Config file location:
 
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
 - **Linux:** `~/.config/Claude/claude_desktop_config.json`
-- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json` (native Windows wheels are tracked in issue `#98`; use WSL2/Linux wheels today)
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json` — **unsupported on native Windows** until native Windows wheels land (issue `#98`). On Windows today, run an MCP client inside WSL2 using the Linux wheel instead of running `uvx` directly from native Windows Claude Desktop.
 
 ```json
 {
@@ -148,18 +148,24 @@ Mode 1 (read-only over `stdio`):
 }
 ```
 
-Mode 2 (remote HTTP approval endpoint):
+Mode 2 (remote HTTP approval endpoint, bearer-token default):
 
 ```json
 {
   "mcp": {
     "unifi-firewall": {
       "type": "remote",
-      "url": "http://127.0.0.1:8080/mcp"
+      "url": "http://127.0.0.1:8080/mcp",
+      "oauth": false,
+      "headers": {
+        "Authorization": "Bearer {env:UNIFI_MCP_REQUEST_TOKEN}"
+      }
     }
   }
 }
 ```
+
+Omit `headers` only when the server runs with `UNIFI_MCP_ISOLATED_APPROVAL=1` behind host-firewall (`nftables`) or proxy admission (see Mode 2 HTTP Client Notes below).
 
 ## Mode 2 HTTP Client Notes
 

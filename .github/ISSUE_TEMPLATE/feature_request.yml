@@ -24,3 +24,10 @@ body:
       description: Explain what the agent or operator should be able to do and how to verify it.
     validations:
       required: true
+  - type: checkboxes
+    id: scrubbed
+    attributes:
+      label: Safety check
+      options:
+        - label: I confirmed this report contains no API keys, tokens, private keys, real certificates, or private network secrets.
+          required: true
