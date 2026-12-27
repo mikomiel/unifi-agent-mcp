@@ -40,13 +40,14 @@ func NewApprovalServer(impl *mcp.Implementation, backend Backend) (*mcp.Server, 
 		return nil, unifi.NewError(unifi.CodeMCPConfig, "approval mode requires controller and broker clients")
 	}
 	server := mcp.NewServer(impl, &mcp.ServerOptions{
-		Instructions: ApprovalInstructions,
+		Instructions: instructionsWithGatewaySSH(ApprovalInstructions, backend),
 		Capabilities: &mcp.ServerCapabilities{
 			Tools:   &mcp.ToolCapabilities{},
 			Prompts: &mcp.PromptCapabilities{},
 		},
 	})
 	registerDiagnosticTools(server, backend)
+	registerGatewaySSHTools(server, backend)
 	registerApprovalTools(server, backend)
 	registerPrompts(server, promptModeApproval)
 	return server, nil
