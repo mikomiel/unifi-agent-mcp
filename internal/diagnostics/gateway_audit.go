@@ -156,15 +156,6 @@ func isCatchAllPolicy(pol map[string]any) bool {
 	return true
 }
 
-func actionShadows(prevAction, currAction string) bool {
-	prev := strings.ToUpper(prevAction)
-	curr := strings.ToUpper(currAction)
-	if prev == "BLOCK" || prev == "REJECT" {
-		return curr == "ALLOW" || curr == "BLOCK" || curr == "REJECT"
-	}
-	return prev == "ALLOW" && curr == "ALLOW"
-}
-
 func ipProtocolScopeCovers(prevScope, currScope map[string]any) bool {
 	prevVer, _ := textVal(prevScope["ipVersion"])
 	prevVer = strings.ToUpper(strings.TrimSpace(prevVer))
@@ -288,7 +279,6 @@ func checkShadowedPolicies(ctx context.Context, api API, curSiteID string, polic
 			}
 			currID, _ := curr["id"].(string)
 			currName, _ := curr["name"].(string)
-			currAction := policyActionType(curr)
 			currScope, _ := curr["ip_protocol_scope"].(map[string]any)
 
 			var shadower map[string]any
@@ -301,9 +291,6 @@ func checkShadowedPolicies(ctx context.Context, api API, curSiteID string, polic
 					continue
 				}
 				if !policyPrecedes(prev, curr, positions) {
-					continue
-				}
-				if !actionShadows(policyActionType(prev), currAction) {
 					continue
 				}
 				prevScope, _ := prev["ip_protocol_scope"].(map[string]any)

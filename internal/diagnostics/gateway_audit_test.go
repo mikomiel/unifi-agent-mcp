@@ -185,9 +185,30 @@ func TestBuildGatewayAuditShadowedPolicyCases(t *testing.T) {
 		}
 	})
 
+	t.Run("ALLOW catch-all shadows later BLOCK and REJECT in same IP scope", func(t *testing.T) {
+		api := newCleanGatewayAPI()
+		api.pages[base+"/firewall/policies"] = unifi.PageResult{
+			Items: []map[string]any{
+				mkPolicy(gwPol1, "Allow V4", 50, "USER_DEFINED", true, "ALLOW", gwZoneAlt, gwZoneDst, "IPV4", nil, nil),
+				mkPolicy(gwPol2, "Block V4", 51, "USER_DEFINED", true, "BLOCK", gwZoneAlt, gwZoneDst, "IPV4", map[string]any{"type": "IP_ADDRESS"}, nil),
+				mkPolicy(gwPol3, "Reject V4", 52, "USER_DEFINED", true, "REJECT", gwZoneAlt, gwZoneDst, "IPV4", map[string]any{"type": "IP_ADDRESS"}, nil),
+				mkPolicy("00000000-0000-4000-8000-000000000109", "Allow V6", 53, "USER_DEFINED", true, "ALLOW", gwZoneAlt, gwZoneDst, "IPV6", map[string]any{"type": "IP_ADDRESS"}, nil),
+			},
+			Total: 4,
+		}
+		out, err := BuildGatewayAudit(t.Context(), api, aclTestSite)
+		if err != nil {
+			t.Fatalf("BuildGatewayAudit: %v", err)
+		}
+		shadow := findingsByCode(t, out, "SHADOWED_POLICY")
+		if len(shadow) != 2 || shadow[0]["object_id"] != gwPol2 || shadow[1]["object_id"] != gwPol3 {
+			t.Fatalf("SHADOWED_POLICY = %+v, want [%s, %s]", shadow, gwPol2, gwPol3)
+		}
+	})
+
 	t.Run("negative cases avoid false positives", func(t *testing.T) {
 		api := newCleanGatewayAPI()
-		// Scheduled catch-all, connection-state catch-all, IPV4 vs IPV6, ALLOW vs BLOCK, different zone pair,
+		// Scheduled catch-all, connection-state catch-all, IPV4 vs IPV6, different zone pair,
 		// afterSystemDefined catch-all vs beforeSystemDefined rule, disabled rule, sentinel index.
 		returnRule := mkPolicy(gwPol2, "Allow Return", 101, "USER_DEFINED", true, "ALLOW", gwZoneSrc, gwZoneDst, "IPV4_AND_IPV6", nil, nil)
 		returnRule["connectionStateFilter"] = []any{"ESTABLISHED", "RELATED"}
@@ -203,12 +224,11 @@ func TestBuildGatewayAuditShadowedPolicyCases(t *testing.T) {
 				mkPolicy("00000000-0000-4000-8000-000000000105", "Sentinel", firewall.DefaultRuleIndex, "USER_DEFINED", true, "ALLOW", gwZoneSrc, gwZoneDst, "IPV4_AND_IPV6", nil, nil),
 				// Different destination zone pair.
 				mkPolicy("00000000-0000-4000-8000-000000000106", "AltZone Block", 10, "USER_DEFINED", true, "BLOCK", gwZoneSrc, gwZoneAlt, "IPV4_AND_IPV6", nil, nil),
-				// ALLOW catch-all followed by BLOCK rule does not shadow BLOCK.
+				// ALLOW V4 catch-all does not shadow V6 rule.
 				mkPolicy("00000000-0000-4000-8000-000000000107", "Allow V4", 50, "USER_DEFINED", true, "ALLOW", gwZoneAlt, gwZoneDst, "IPV4", nil, nil),
-				mkPolicy("00000000-0000-4000-8000-000000000108", "Block V4", 51, "USER_DEFINED", true, "BLOCK", gwZoneAlt, gwZoneDst, "IPV4", map[string]any{"type": "IP_ADDRESS"}, nil),
 				mkPolicy("00000000-0000-4000-8000-000000000109", "Allow V6", 52, "USER_DEFINED", true, "ALLOW", gwZoneAlt, gwZoneDst, "IPV6", map[string]any{"type": "IP_ADDRESS"}, nil),
 			},
-			Total: 9,
+			Total: 8,
 		}
 		api.details[base+"/firewall/policies/ordering"] = map[string]any{
 			"orderedFirewallPolicyIds": map[string]any{

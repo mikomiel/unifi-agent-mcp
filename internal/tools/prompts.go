@@ -257,7 +257,7 @@ func registerPrompts(server *mcp.Server, mode promptMode) {
 	server.AddPrompt(&mcp.Prompt{
 		Name:        "audit-gateway",
 		Title:       "Audit UniFi Gateway",
-		Description: "Run a six-domain read-only UniFi Gateway security and health audit.",
+		Description: "Run a five-category read-only UniFi Gateway security and health audit.",
 		Arguments: []*mcp.PromptArgument{
 			{
 				Name:        "site_id",
@@ -277,7 +277,7 @@ func registerPrompts(server *mcp.Server, mode promptMode) {
 			scope = "site " + siteID
 		}
 		text := fmt.Sprintf(
-			"Run a six-domain UniFi Gateway audit for %s:\n"+
+			"Run a five-category UniFi Gateway audit for %s:\n"+
 				"1. Call unifi_audit_gateway(%s) and unifi_config_map().\n"+
 				"2. Call unifi_firewall_policies(source_zone_id=..., destination_zone_id=...) for key zone pairs to inspect site.ordering.\n"+
 				"3. Call unifi_wan_vpn_status(%s), unifi_wifi_and_dns(%s), unifi_device_health(%s), and unifi_acl_rules(%s).\n"+
@@ -285,7 +285,7 @@ func registerPrompts(server *mcp.Server, mode promptMode) {
 				"5. Summarize findings by category and severity, and state explicitly where partial, truncated, or unavailable_relations limit conclusions.",
 			scope, arg, arg, arg, arg, arg,
 		)
-		return userPromptResult("Six-domain UniFi Gateway security and health audit.", text), nil
+		return userPromptResult("Five-category UniFi Gateway security and health audit.", text), nil
 	})
 
 	server.AddPrompt(&mcp.Prompt{
@@ -413,8 +413,8 @@ func registerPrompts(server *mcp.Server, mode promptMode) {
 
 	server.AddPrompt(&mcp.Prompt{
 		Name:        "plan-mode2-migration",
-		Title:       "Plan Mode 2 Migration",
-		Description: "Discover live site, zone, and policy UUIDs for migrating from Mode 1 to Mode 2 (privilege-broker).",
+		Title:       "Plan Mode 2 Scope",
+		Description: "Discover live site, zone, and policy UUIDs for setting up or tightening Mode 2 (privilege-broker) scope.",
 		Arguments: []*mcp.PromptArgument{
 			{
 				Name:        "site_id",
@@ -429,16 +429,23 @@ func registerPrompts(server *mcp.Server, mode promptMode) {
 			return nil, err
 		}
 		arg := siteArgHint(siteID)
+		goal := "Plan a read-only migration from Mode 1 to Mode 2 (privilege-broker)"
+		switch mode {
+		case promptModeApproval:
+			goal = "Review and tighten the active Mode 2 (privilege-broker) scope"
+		case promptModeDirect:
+			goal = "Plan a read-only migration from Mode 3 (direct) to Mode 2 (privilege-broker)"
+		}
 		text := fmt.Sprintf(
-			"Plan a read-only migration from Mode 1 to Mode 2 (privilege-broker):\n"+
+			"%s:\n"+
 				"1. Call unifi_config_map(), unifi_firewall_policies(), unifi_audit_gateway(%s), and unifi_traffic_matching_lists(%s) to discover live site, zone, and policy UUIDs.\n"+
 				"2. Propose a minimal scope configuration listing only approved site IDs and zone pairs.\n"+
 				"3. Exclude Gateway and management zone pairs from mutable scope unless explicitly required and approved by the operator.\n"+
 				"4. Identify critical user-defined policies as candidates for protected_policy_ids (remember SYSTEM_DEFINED and index 2147483647 rules are already hard-blocked).\n"+
 				"5. State explicitly if partial, truncated, or unavailable_relations prevented complete UUID discovery.",
-			arg, arg,
+			goal, arg, arg,
 		)
-		return userPromptResult("Read-only discovery plan for Mode 1 to Mode 2 migration.", text), nil
+		return userPromptResult("Read-only discovery plan for Mode 2 (privilege-broker) scope.", text), nil
 	})
 
 	if mode == promptModeApproval {
