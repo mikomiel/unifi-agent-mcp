@@ -37,7 +37,7 @@ When `UNIFI_FIREWALL_SCOPE_FILE` is unset and `--unsafe-direct-writes` is not pa
 
 ### Mode 2: Passkey 2FA via `privilege-broker` (Recommended for Writes)
 
-Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes all 19 tools (9 read-only diagnostic + 10 approval proposal/status/list tools incl. `unifi_firewall_batch_request` and `unifi_firewall_list_requests`), backed by [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.4.0` or later (`policy_batch` requires a paired release supporting the `policy_batch` capability). Two distinct OS accounts hold non-overlapping credentials:
+Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes all 19 tools (9 read-only diagnostic + 10 approval proposal/status/list tools incl. `unifi_firewall_batch_request` and `unifi_firewall_list_requests`), backed by [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.12.0` or later (`0.4.0+` for single-operation tools only; `policy_batch` and `GET /v1/unifi/requests` require `0.12.0+`). Two distinct OS accounts hold non-overlapping credentials:
 
 - **`unifi-firewall-mcp`** (requester process):
   - Holds only the read-only **Viewer** API key (`UNIFI_NETWORK_API_KEY` or `UNIFI_NETWORK_API_KEY_FILE`) and its requester mTLS client cert/key.
@@ -46,7 +46,7 @@ Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes a
   - Serves either:
     - **Bearer-token loopback mode (default):** binds strictly to loopback (`127.0.0.1`, `::1`, or `localhost`) over an HTTP transport (`streamable-http`, `http`, or `sse`), enforcing distinct >= 32-character `UNIFI_MCP_READ_TOKEN*` (9 diagnostic tools) and `UNIFI_MCP_REQUEST_TOKEN*` (all 19 tools) via constant-time SHA-256 comparison.
     - **Isolated approval-endpoint mode (`UNIFI_MCP_ISOLATED_APPROVAL=1`):** omits MCP bearer tokens and refuses startup if any `UNIFI_MCP_*_TOKEN*` variable is set or if binding non-loopback without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. Network admission (for example, `nftables` allowlisting `198.51.100.10` / `198.51.100.20`) must restrict the port to authorized requesters.
-- **`privilege-broker` (`0.4.0+`)** (approval & grant authority):
+- **`privilege-broker` (`0.12.0+`)** (approval & grant authority):
   - Enforces independent requester/executor mTLS identities, `executor_sources` IP allowlists, and its mirrored `UNIFI_BROKER_POLICY_FILE` (`targets`, `allow_reorder`, `traffic_list_sites`).
   - Presents a WebAuthn passkey ceremony showing the proposal summary and binds approval to the SHA-256 digest of the canonical JSON proposal.
   - Issues short-lived Ed25519 grants (`unifi-firewall-approval.v1`, TTL <= `90` seconds).
@@ -93,7 +93,7 @@ sequenceDiagram
     autonumber
     participant Agent as MCP Client
     participant MCP as unifi-firewall-mcp<br/>(Viewer key + requester mTLS)
-    participant Broker as privilege-broker 0.4.0+<br/>(broker.example.test)
+    participant Broker as privilege-broker 0.12.0+<br/>(broker.example.test)
     participant Op as Operator<br/>(WebAuthn passkey)
     participant Exec as unifi-firewall-executor<br/>(Write key + executor mTLS)
     participant Ctrl as UniFi Controller<br/>(controller.example.test)

@@ -1,6 +1,6 @@
 # Split-Privilege Deployment Guide
 
-This guide describes how to deploy `unifi-agent-mcp` v1 (static Go binaries) alongside [privilege-broker](https://github.com/mikomiel/privilege-broker) (`0.4.0` or later; `policy_batch` requires a paired `privilege-broker` release that advertises and enforces the `policy_batch` contract) using dedicated OS accounts, split controller credentials, mTLS broker identities, and network-layer admission.
+This guide describes how to deploy `unifi-agent-mcp` v1 (static Go binaries) alongside [privilege-broker](https://github.com/mikomiel/privilege-broker) (`0.12.0` or later for `policy_batch`, `GET /v1/unifi/requests`, and `unifi-firewall-executor` `1.1.0+`; `0.4.0+` for earlier single-operation releases) using dedicated OS accounts, split controller credentials, mTLS broker identities, and network-layer admission.
 
 Blank templates for every file below live under [`docs/examples/`](examples/).
 
@@ -18,7 +18,7 @@ Blank templates for every file below live under [`docs/examples/`](examples/).
          |
          | POST /v1/unifi/requests (mTLS)
          v
-  privilege-broker 0.4.0+ (separate host or container)
+  privilege-broker 0.12.0+ (separate host or container)
     - WebAuthn passkey ceremony bound to canonical proposal SHA-256
     - signs short-lived Ed25519 grant (max 90s)
          ^
@@ -108,7 +108,7 @@ Start from [`docs/examples/scope.json`](examples/scope.json) and write `/etc/uni
 - Add sensitive rules (such as remote administration VPN rules) to `protected_policy_ids`.
 - Set `allow_reorder` and `traffic_list_sites` to match the capabilities you want to enable.
 
-Start from [`docs/examples/privilege-broker-unifi-policy.json`](examples/privilege-broker-unifi-policy.json) to configure `UNIFI_BROKER_POLICY_FILE` on the `privilege-broker` (`0.4.0+`) host:
+Start from [`docs/examples/privilege-broker-unifi-policy.json`](examples/privilege-broker-unifi-policy.json) to configure `UNIFI_BROKER_POLICY_FILE` on the `privilege-broker` (`0.12.0+`) host:
 
 - Keep `requesters` and `executor` CNs/identities strictly distinct.
 - Restrict `executor_sources` to the executor host's egress IP(s).
@@ -205,4 +205,4 @@ Sample alerts (adapt job/unit labels to your collector; `journald` equivalents u
 
 ### Paired `privilege-broker` Version for `policy_batch`
 
-`unifi-firewall-executor` unconditionally advertises `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch` on every work, claim, and recovery call. **Upgrade `privilege-broker` before upgrading `unifi-firewall-executor`**: `privilege-broker 0.4.0` rejects unknown capability tokens with HTTP `400`, which would block every `GET /v1/unifi/work` call (all Mode 2 execution) if the executor is upgraded first. Deploy a paired `privilege-broker` release that supports `policy_batch` (newer than `0.4.0`, implementing the typed `policy_batch` proposal schema, single-page batch approval UI, capability gating on `work`/`claim`/`recovery`, and bounded `result.batch` storage) first, then roll out the updated executor and MCP server. Submitting `policy_batch` to an older broker fails closed with `UNIFI_BROKER_REFUSED` or `UNIFI_BROKER_UNSUPPORTED` (HTTP `405`) and performs zero controller writes.
+`unifi-firewall-executor` unconditionally advertises `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch` on every work, claim, and recovery call. **Upgrade `privilege-broker` before upgrading `unifi-firewall-executor`**: `privilege-broker < 0.12.0` rejects unknown capability tokens with HTTP `400`, which would block every `GET /v1/unifi/work` call (all Mode 2 execution) if the executor is upgraded first. Deploy `privilege-broker` `0.12.0` or later (which implements `GET /v1/unifi/requests`, the typed `policy_batch` proposal schema, single-page batch approval UI, capability gating on `work`/`claim`/`recovery`, and bounded `result.batch` storage) first, then roll out the updated executor and MCP server. Submitting `policy_batch` to an older broker fails closed with `UNIFI_BROKER_REFUSED` or `UNIFI_BROKER_UNSUPPORTED` (HTTP `405`) and performs zero controller writes.

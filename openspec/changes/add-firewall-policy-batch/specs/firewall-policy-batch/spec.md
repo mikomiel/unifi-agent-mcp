@@ -38,7 +38,7 @@ Before any controller write is dispatched, `unifi-agent-mcp`, `privilege-broker`
 
 #### Scenario: Protected, system-defined, or default-index rule targeted
 
-- **WHEN** any `update` or `delete` step targets a `SYSTEM_DEFINED` policy, a rule at sentinel index `2147483647`, or a UUID in `protected_policy_ids`, OR `after_order` reorders across or places a new rule ahead of a protected policy in scoped mode
+- **WHEN** any `update` or `delete` step targets a `SYSTEM_DEFINED` policy, a rule at sentinel index `2147483647`, or a UUID in `protected_policy_ids`, OR `after_order` reorders across or places a new rule ahead of a protected policy in the same partition in scoped mode
 - **THEN** the request SHALL be refused with `UNIFI_TARGET_REFUSED` in every security mode (with hard blocks enforced even under `--unsafe-direct-unscoped`) and zero controller writes SHALL be sent
 
 #### Scenario: Create step sets enabled true
