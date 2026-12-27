@@ -268,8 +268,12 @@ func decodeEnvelope(t *testing.T, res *mcp.CallToolResult) map[string]any {
 func TestListToolsAndAnnotations(t *testing.T) {
 	session := connectReadOnly(t, tools.Backend{Diagnostics: newStubDiagAPI()})
 
-	if got := session.InitializeResult().Instructions; got != tools.ServerInstructions {
-		t.Fatalf("instructions = %q, want %q", got, tools.ServerInstructions)
+	initRes := session.InitializeResult()
+	if initRes.Instructions != tools.ReadOnlyInstructions {
+		t.Fatalf("instructions = %q, want %q", initRes.Instructions, tools.ReadOnlyInstructions)
+	}
+	if initRes.Capabilities == nil || initRes.Capabilities.Prompts == nil {
+		t.Fatalf("capabilities.prompts is nil, want non-nil")
 	}
 
 	listed, err := session.ListTools(t.Context(), nil)
@@ -281,6 +285,9 @@ func TestListToolsAndAnnotations(t *testing.T) {
 	gotNames := make([]string, 0, len(listed.Tools))
 	for _, tool := range listed.Tools {
 		gotNames = append(gotNames, tool.Name)
+		if tool.Title == "" {
+			t.Errorf("tool %s has empty title", tool.Name)
+		}
 		if tool.Description == "" {
 			t.Errorf("tool %s has empty description", tool.Name)
 		}

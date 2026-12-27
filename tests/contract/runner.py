@@ -410,7 +410,46 @@ class _StdioSession:
         resp = self._read_response(req_id)
         if "error" in resp:
             raise ContractFailure(f"stdio initialize failed: {resp['error']}")
+        self._init_result: dict[str, Any] = resp.get("result", {})
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def initialize_info(self, *, token: str | None = None) -> dict[str, Any]:
+        del token
+        return self._init_result
+
+    def list_prompts(self, *, token: str | None = None) -> dict[str, dict[str, Any]]:
+        del token
+        req_id = self._next_id
+        self._next_id += 1
+        self._send({"jsonrpc": "2.0", "id": req_id, "method": "prompts/list", "params": {}})
+        resp = self._read_response(req_id)
+        if "error" in resp:
+            raise ContractFailure(f"prompts/list failed: {resp['error']}")
+        return {
+            p["name"]: p
+            for p in resp.get("result", {}).get("prompts", [])
+            if "name" in p
+        }
+
+    def get_prompt(
+        self,
+        name: str,
+        arguments: dict[str, str] | None = None,
+        *,
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        del token
+        req_id = self._next_id
+        self._next_id += 1
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "prompts/get",
+                "params": {"name": name, "arguments": arguments or {}},
+            }
+        )
+        return self._read_response(req_id)
 
     def list_tool_details(self) -> dict[str, dict[str, Any]]:
         req_id = self._next_id
@@ -537,6 +576,63 @@ class _HttpSession:
             text = raw.decode("utf-8", errors="replace")
             return status, {"error": {"code": status, "message": text}}
         return status, _parse_http_mcp_body(ctype, raw)
+
+    def initialize_info(self, *, token: str | None = None) -> dict[str, Any]:
+        req_id = self._next_id
+        self._next_id += 1
+        status, resp = self._post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "contract-runner", "version": "1.0.0"},
+                },
+            },
+            token=token,
+        )
+        if status != 200 or "error" in resp:
+            raise ContractFailure(f"HTTP initialize failed ({status}): {resp}")
+        return resp.get("result", {})
+
+    def list_prompts(self, *, token: str | None = None) -> dict[str, dict[str, Any]]:
+        req_id = self._next_id
+        self._next_id += 1
+        status, resp = self._post_mcp(
+            {"jsonrpc": "2.0", "id": req_id, "method": "prompts/list", "params": {}},
+            token=token,
+        )
+        if status != 200 or "error" in resp:
+            raise ContractFailure(f"HTTP prompts/list failed ({status}): {resp}")
+        return {
+            p["name"]: p
+            for p in resp.get("result", {}).get("prompts", [])
+            if "name" in p
+        }
+
+    def get_prompt(
+        self,
+        name: str,
+        arguments: dict[str, str] | None = None,
+        *,
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        req_id = self._next_id
+        self._next_id += 1
+        status, resp = self._post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "prompts/get",
+                "params": {"name": name, "arguments": arguments or {}},
+            },
+            token=token,
+        )
+        if status != 200:
+            raise ContractFailure(f"HTTP prompts/get failed ({status}): {resp}")
+        return resp
 
     def list_tool_details(self, *, token: str | None = None) -> dict[str, dict[str, Any]]:
         req_id = self._next_id
@@ -722,28 +818,93 @@ class ContractRunner:
                         f"got {startup_err!r}"
                     )
 
-        if "expect_tools" in case or "expect_tool_annotations" in case:
-            if isinstance(session, _HttpSession):
-                details = session.list_tool_details(token=token)
-            else:
-                details = session.list_tool_details()
-            if "expect_tools" in case:
-                _check(case["expect_tools"], sorted(details), "$.tools")
-            if "expect_tool_annotations" in case:
-                expected = case["expect_tool_annotations"]
-                default_want = expected.get("*")
-                for name, tool in details.items():
-                    want = expected.get(name, default_want)
-                    if want is not None:
+        if (
+            "expect_tools" in case
+            or "expect_tool_annotations" in case
+            or "expect_tool_titles_non_empty" in case
+            or "expect_tool_schemas" in case
+            or "expect_instructions_contains" in case
+            or "expect_prompts" in case
+            or "prompt" in case
+        ):
+            if (
+                "expect_tools" in case
+                or "expect_tool_annotations" in case
+                or "expect_tool_titles_non_empty" in case
+                or "expect_tool_schemas" in case
+            ):
+                if isinstance(session, _HttpSession):
+                    details = session.list_tool_details(token=token)
+                else:
+                    details = session.list_tool_details()
+                if "expect_tools" in case:
+                    _check(case["expect_tools"], sorted(details), "$.tools")
+                if "expect_tool_annotations" in case:
+                    expected = case["expect_tool_annotations"]
+                    default_want = expected.get("*")
+                    for name, tool in details.items():
+                        want = expected.get(name, default_want)
+                        if want is not None:
+                            _check(
+                                want,
+                                tool.get("annotations"),
+                                f"$.tool_annotations.{name}",
+                            )
+                    for name in expected:
+                        if name != "*" and name not in details:
+                            raise ContractFailure(
+                                f"$.tool_annotations.{name}: tool not listed"
+                            )
+                if case.get("expect_tool_titles_non_empty"):
+                    for name, tool in details.items():
+                        title = tool.get("title")
+                        if not isinstance(title, str) or not title.strip():
+                            raise ContractFailure(
+                                f"$.tools.{name}.title: expected non-empty string, got {title!r}"
+                            )
+                if "expect_tool_schemas" in case:
+                    for name, want_schema in case["expect_tool_schemas"].items():
+                        if name not in details:
+                            raise ContractFailure(
+                                f"$.tool_schemas.{name}: tool not listed"
+                            )
                         _check(
-                            want,
-                            tool.get("annotations"),
-                            f"$.tool_annotations.{name}",
+                            want_schema,
+                            details[name].get("inputSchema"),
+                            f"$.tool_schemas.{name}",
                         )
-                for name in expected:
-                    if name != "*" and name not in details:
+            if "expect_instructions_contains" in case:
+                init_info = session.initialize_info(token=token)
+                instructions = init_info.get("instructions", "")
+                for needle in case["expect_instructions_contains"]:
+                    if needle not in instructions:
                         raise ContractFailure(
-                            f"$.tool_annotations.{name}: tool not listed"
+                            f"expected instructions to contain {needle!r}, got {instructions!r}"
+                        )
+            if "expect_prompts" in case:
+                prompts = session.list_prompts(token=token)
+                _check(case["expect_prompts"], sorted(prompts), "$.prompts")
+                for pname, pinfo in prompts.items():
+                    if not isinstance(pinfo.get("title"), str) or not pinfo["title"].strip():
+                        raise ContractFailure(f"$.prompts.{pname}.title: expected non-empty string")
+            if "prompt" in case:
+                resp = session.get_prompt(
+                    case["prompt"],
+                    case.get("prompt_args"),
+                    token=token,
+                )
+                if "error" in resp:
+                    raise ContractFailure(f"prompts/get failed: {resp['error']}")
+                messages = resp.get("result", {}).get("messages", [])
+                joined = "\n".join(
+                    m.get("content", {}).get("text", "")
+                    for m in messages
+                    if isinstance(m.get("content"), dict)
+                )
+                for needle in case.get("expect_prompt_contains", []):
+                    if needle not in joined:
+                        raise ContractFailure(
+                            f"expected prompt {case['prompt']} text to contain {needle!r}, got {joined!r}"
                         )
             return
 

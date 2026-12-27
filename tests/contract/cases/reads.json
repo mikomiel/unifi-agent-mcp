@@ -352,6 +352,37 @@
       "tool": "unifi_audit_firewall",
       "args": {},
       "expect": {"schema": "unifi-read.v1", "partial": true, "unavailable_relations": {"$exact": ["acl_rules"]}}
+    },
+    {
+      "id": "reads:ergonomics-titles-instructions-and-prompts",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "expect_tool_titles_non_empty": true,
+      "expect_instructions_contains": ["Mode 1 (Read-Only)", "partial", "truncated"],
+      "expect_prompts": {
+        "$exact": [
+          "audit-firewall",
+          "device-health-check",
+          "plan-firewall-change",
+          "trace-client"
+        ]
+      }
+    },
+    {
+      "id": "reads:prompt-audit-firewall",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "prompt": "audit-firewall",
+      "prompt_args": {"site_id": "${SITE_ID}"},
+      "expect_prompt_contains": ["unifi_audit_firewall", "${SITE_ID}"]
+    },
+    {
+      "id": "reads:prompt-plan-firewall-change",
+      "kind": "mcp_tool",
+      "profile": "readonly-stdio",
+      "prompt": "plan-firewall-change",
+      "prompt_args": {"goal": "Allow 192.0.2.42 to TCP 443"},
+      "expect_prompt_contains": ["Mode 1 (Read-Only)", "no write tools are enabled"]
     }
   ]
 }

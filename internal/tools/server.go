@@ -25,8 +25,17 @@ import (
 	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
 )
 
-// ServerInstructions describes the server's capabilities to connected MCP clients.
-const ServerInstructions = "Inspect UniFi Network and, when configured, request approval for firewall policy, policy ordering, and traffic matching list changes (or apply direct changes only when explicitly enabled)."
+// ServerInstructions describes the default read-only server's capabilities to connected MCP clients.
+const ServerInstructions = ReadOnlyInstructions
+
+// ReadOnlyInstructions guides MCP clients connected to Mode 1 (read-only).
+const ReadOnlyInstructions = "Mode 1 (Read-Only): inspect UniFi Network via 9 read-only tools returning allowlisted unifi-read.v1 envelopes (no write tools registered). Start with unifi_config_map, then use unifi_trace_endpoint, unifi_firewall_policies (pass both source_zone_id and destination_zone_id to inspect site.ordering), unifi_audit_firewall, unifi_traffic_matching_lists, unifi_device_health, unifi_wan_vpn_status, or unifi_wifi_and_dns. Always state explicitly when partial, truncated, or unavailable_relations limit conclusions. Present any recommended changes as manual proposals for the operator."
+
+// ApprovalInstructions guides MCP clients connected to Mode 2 (passkey 2FA via privilege-broker).
+const ApprovalInstructions = "Mode 2 (Passkey Approval via privilege-broker): inspect live state read-first and report any partial, truncated, or unavailable_relations before proposing changes. Proposal tools (*_request) never write directly to the controller; they queue a WebAuthn passkey approval request and return request_id and approval_url. Omit enabled on rule creation (new rules always start disabled), remember reportFlowEnabled defaults to true when omitted/cleared, and submit only one in-flight change per zone pair (or use unifi_firewall_batch_request with privilege-broker 0.12.0+). Present a concise summary with approval_url and remind the operator nothing was written yet. Track outcomes via unifi_firewall_request_status or unifi_firewall_list_requests. Never blindly resubmit after UNIFI_READBACK_UNVERIFIED, UNIFI_BATCH_PARTIAL_UNCERTAIN, or unknown broker outcomes."
+
+// DirectInstructions guides MCP clients connected to Mode 3 (opt-in unsafe direct writes).
+const DirectInstructions = "Mode 3 (Unsafe Direct — not recommended for production): inspect live state read-first and report any partial, truncated, or unavailable_relations before mutating. Direct tools (*_direct) write immediately to the UniFi controller with unifi.direct.outcome audit logs on stderr. Omit enabled on rule creation (new rules always start disabled), remember reportFlowEnabled defaults to true when omitted/cleared, and execute sequentially per zone pair (or use unifi_firewall_batch_direct). Hard blocks remain enforced in every mode (no SYSTEM_DEFINED or index 2147483647 rule mutations, no VLAN/zone deletion, no device unadoption). Never blindly retry after UNIFI_READBACK_UNVERIFIED or UNIFI_BATCH_PARTIAL_UNCERTAIN; inspect live state read-only first."
 
 // Backend supplies the dependencies used by registered MCP tool handlers.
 type Backend struct {
@@ -59,25 +68,28 @@ func (b Backend) now() time.Time {
 // NewReadOnlyServer returns an MCP server exposing only the 9 read-only diagnostic tools.
 func NewReadOnlyServer(impl *mcp.Implementation, backend Backend) *mcp.Server {
 	server := mcp.NewServer(impl, &mcp.ServerOptions{
-		Instructions: ServerInstructions,
+		Instructions: ReadOnlyInstructions,
 		Capabilities: &mcp.ServerCapabilities{
-			Tools: &mcp.ToolCapabilities{},
+			Tools:   &mcp.ToolCapabilities{},
+			Prompts: &mcp.PromptCapabilities{},
 		},
 	})
 	registerDiagnosticTools(server, backend)
+	registerPrompts(server, promptModeReadOnly)
 	return server
 }
 
+//go:fix inline
 func boolPtr(v bool) *bool {
-	return &v
+	return new(v)
 }
 
 func readOnlyAnnotations() *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{
 		ReadOnlyHint:    true,
-		DestructiveHint: boolPtr(false),
+		DestructiveHint: new(false),
 		IdempotentHint:  true,
-		OpenWorldHint:   boolPtr(true),
+		OpenWorldHint:   new(true),
 	}
 }
 
@@ -85,9 +97,9 @@ func readOnlyAnnotations() *mcp.ToolAnnotations {
 func proposalAnnotations() *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{
 		ReadOnlyHint:    false,
-		DestructiveHint: boolPtr(false),
+		DestructiveHint: new(false),
 		IdempotentHint:  false,
-		OpenWorldHint:   boolPtr(true),
+		OpenWorldHint:   new(true),
 	}
 }
 
@@ -95,9 +107,9 @@ func proposalAnnotations() *mcp.ToolAnnotations {
 func directAnnotations() *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{
 		ReadOnlyHint:    false,
-		DestructiveHint: boolPtr(true),
+		DestructiveHint: new(true),
 		IdempotentHint:  false,
-		OpenWorldHint:   boolPtr(true),
+		OpenWorldHint:   new(true),
 	}
 }
 

@@ -605,6 +605,13 @@ func TestModeToolInventoryAndAnnotations(t *testing.T) {
 			t.Fatal(err)
 		}
 		session := connectServer(t, srv)
+		initRes := session.InitializeResult()
+		if initRes.Instructions != tools.ApprovalInstructions {
+			t.Fatalf("mode 2 instructions mismatch: %q", initRes.Instructions)
+		}
+		if initRes.Capabilities == nil || initRes.Capabilities.Prompts == nil {
+			t.Fatalf("mode 2 capabilities.prompts is nil")
+		}
 		listed, err := session.ListTools(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -615,6 +622,9 @@ func TestModeToolInventoryAndAnnotations(t *testing.T) {
 		got := make([]string, 0, len(listed.Tools))
 		for _, tool := range listed.Tools {
 			got = append(got, tool.Name)
+			if tool.Title == "" {
+				t.Errorf("tool %s has empty title", tool.Name)
+			}
 			assertSchemaClosed(t, tool.Name, tool.InputSchema)
 			if readOnlySet[tool.Name] || tool.Name == "unifi_firewall_request_status" || tool.Name == "unifi_firewall_list_requests" {
 				assertAnnotations(t, tool.Name, tool.Annotations, true, false, true)
@@ -638,6 +648,13 @@ func TestModeToolInventoryAndAnnotations(t *testing.T) {
 			t.Fatal(err)
 		}
 		session := connectServer(t, srv)
+		initRes := session.InitializeResult()
+		if initRes.Instructions != tools.DirectInstructions {
+			t.Fatalf("mode 3 instructions mismatch: %q", initRes.Instructions)
+		}
+		if initRes.Capabilities == nil || initRes.Capabilities.Prompts == nil {
+			t.Fatalf("mode 3 capabilities.prompts is nil")
+		}
 		listed, err := session.ListTools(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -648,6 +665,9 @@ func TestModeToolInventoryAndAnnotations(t *testing.T) {
 		got := make([]string, 0, len(listed.Tools))
 		for _, tool := range listed.Tools {
 			got = append(got, tool.Name)
+			if tool.Title == "" {
+				t.Errorf("tool %s has empty title", tool.Name)
+			}
 			assertSchemaClosed(t, tool.Name, tool.InputSchema)
 			if readOnlySet[tool.Name] {
 				assertAnnotations(t, tool.Name, tool.Annotations, true, false, true)

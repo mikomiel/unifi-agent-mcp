@@ -12,13 +12,13 @@ Package layout:
 - `internal/broker` — mTLS broker client, capability header, `GET /v1/unifi/requests` listing, HTTP `429` handling, and OpenSSH Ed25519 grant verification.
 - `internal/firewall` — shared preview, drift `Recheck`, single-write dispatch, read-back verification, Mode 2 executor loop (`RunReady` / `Serve`), and Mode 3 direct execution (`ExecuteDirect`).
 - `internal/diagnostics` — 9 read-only diagnostic builders returning secret-free `unifi-read.v1` envelopes.
-- `internal/tools` — MCP tool registration and `ToolAnnotations` across Modes 1, 2, and 3.
+- `internal/tools` — MCP tool registration, typed write `InputSchema` definitions, tool display `Title`s, `ToolAnnotations`, mode-aware `ServerInstructions`, and curated MCP `Prompts` across Modes 1, 2, and 3.
 
 For step-by-step installation and `systemd` setup, see [deployment.md](deployment.md). For endpoint mappings and controller quirks, see [unifi-api-reference.md](unifi-api-reference.md). For day-2 recovery procedures, see [runbooks.md](runbooks.md).
 
 ## Trust Boundaries & Security Modes
 
-Every mode targets the official UniFi Network Integration API over HTTPS (system trust store by default, or one pinned unexpired leaf certificate via `UNIFI_NETWORK_PINNED_CERT_FILE`).
+Every mode targets the official UniFi Network Integration API over HTTPS (system trust store by default, or one pinned unexpired leaf certificate via `UNIFI_NETWORK_PINNED_CERT_FILE`). Each mode also sets tailored `InitializeResult.Instructions` (`ReadOnlyInstructions`, `ApprovalInstructions`, `DirectInstructions`), populates human-friendly `Tool.Title` values on all registered tools, exposes typed JSON Schema definitions for `rule`, `edit`, and `traffic_list` write arguments (shared across Modes 2 and 3, keeping `enabled` omitted on creates), and registers curated read-first MCP `Prompts` (`audit-firewall`, `trace-client`, `device-health-check`, `plan-firewall-change`, plus `recover-uncertain-request` in Mode 2).
 
 | Mode | Tools | Recommended Use | Controller Credential in MCP | Write Path | Write Approval |
 | --- | --- | --- | --- | --- | --- |
