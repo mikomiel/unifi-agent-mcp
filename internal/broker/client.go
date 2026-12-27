@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +30,7 @@ const (
 	// MaxProposalBytes caps canonical JSON proposals submitted to the broker at 32 KiB.
 	MaxProposalBytes = 32768
 	// ExecutorCapabilities advertises all operations supported by this Go executor.
-	ExecutorCapabilities = "policy,reorder,traffic_list"
+	ExecutorCapabilities = "policy,reorder,traffic_list,policy_batch"
 	// CapabilitiesHeader names the single header sent on executor queue/claim/recovery calls.
 	CapabilitiesHeader = "X-UniFi-Executor-Capabilities"
 	// MaxQueueIDs bounds each queue ID slice returned by GET /v1/unifi/work.
@@ -65,12 +67,82 @@ type SubmitResult struct {
 	ApprovalURL string `json:"approval_url"`
 }
 
+// BatchCreatedID pairs a verified create step index and optional client_ref with its controller UUID.
+type BatchCreatedID struct {
+	StepIndex int     `json:"step_index"`
+	ClientRef *string `json:"client_ref"`
+	PolicyID  string  `json:"policy_id"`
+}
+
+// BatchStepResult records the bounded per-step execution or reconciliation status.
+type BatchStepResult struct {
+	Index     int     `json:"index"`
+	Op        string  `json:"op"`
+	ClientRef *string `json:"client_ref,omitempty"`
+	PolicyID  *string `json:"policy_id"`
+	Status    string  `json:"status"`
+}
+
+// BatchResult holds bounded execution or reconciliation results for a policy_batch request.
+// Nil slices are omitted via omitzero for compact GET /v1/unifi/requests summaries;
+// non-nil empty slices are serialized as [] for full POST /result and GET /requests/{id} payloads.
+type BatchResult struct {
+	CreatedPolicyIDs []BatchCreatedID  `json:"created_policy_ids,omitzero"`
+	UpdatedPolicyIDs []string          `json:"updated_policy_ids,omitzero"`
+	DeletedPolicyIDs []string          `json:"deleted_policy_ids,omitzero"`
+	ReorderStatus    string            `json:"reorder_status"`
+	StepsTotal       int               `json:"steps_total"`
+	StepsAttempted   int               `json:"steps_attempted"`
+	StepsVerified    int               `json:"steps_verified"`
+	FailedStepIndex  *int              `json:"failed_step_index"`
+	Steps            []BatchStepResult `json:"steps,omitzero"`
+}
+
 // RequestResult allowlists execution outcome fields reported by privilege-broker.
+// Batch is mutually exclusive with ObservedPolicyID and ObservedListID.
 type RequestResult struct {
-	State            *string `json:"state"`
-	Code             *string `json:"code"`
-	ObservedPolicyID *string `json:"observed_policy_id"`
-	ObservedListID   *string `json:"observed_list_id"`
+	State            *string      `json:"state"`
+	Code             *string      `json:"code"`
+	ObservedPolicyID *string      `json:"observed_policy_id"`
+	ObservedListID   *string      `json:"observed_list_id"`
+	Batch            *BatchResult `json:"batch,omitempty"`
+	omitObservedIDs  bool
+}
+
+// MarshalJSON preserves single-op JSON unchanged and omits observed_*_id fields for batch results
+// (including batch-less refused policy_batch responses from privilege-broker).
+func (r RequestResult) MarshalJSON() ([]byte, error) {
+	if r.Batch != nil {
+		return json.Marshal(struct {
+			State *string      `json:"state"`
+			Code  *string      `json:"code"`
+			Batch *BatchResult `json:"batch"`
+		}{
+			State: r.State,
+			Code:  r.Code,
+			Batch: r.Batch,
+		}, json.Deterministic(true))
+	}
+	if r.omitObservedIDs {
+		return json.Marshal(struct {
+			State *string `json:"state"`
+			Code  *string `json:"code"`
+		}{
+			State: r.State,
+			Code:  r.Code,
+		}, json.Deterministic(true))
+	}
+	return json.Marshal(struct {
+		State            *string `json:"state"`
+		Code             *string `json:"code"`
+		ObservedPolicyID *string `json:"observed_policy_id"`
+		ObservedListID   *string `json:"observed_list_id"`
+	}{
+		State:            r.State,
+		Code:             r.Code,
+		ObservedPolicyID: r.ObservedPolicyID,
+		ObservedListID:   r.ObservedListID,
+	}, json.Deterministic(true))
 }
 
 // RequestStatus holds the allowlisted fields of GET /v1/unifi/requests/{id}.
@@ -313,16 +385,24 @@ func (c *Client) Submit(ctx context.Context, proposal map[string]any) (SubmitRes
 	unifi.MarkWriteAttempted(ctx)
 	resp, err := c.call(ctx, http.MethodPost, Prefix, nil, proposal, false)
 	if err != nil {
-		if apiErr, ok := errors.AsType[*unifi.APIError](err); ok &&
-			(apiErr.Code == unifi.CodeBrokerUnavailable || apiErr.Code == unifi.CodeBrokerInvalid) {
-			detail := "broker approval request outcome is unknown after POST; check pending requests before retrying and do not retry blindly"
-			if apiErr.HTTPStatus > 0 {
-				detail = fmt.Sprintf("broker returned HTTP %d; approval request outcome is unknown after POST; check pending requests before retrying and do not retry blindly", apiErr.HTTPStatus)
+		if apiErr, ok := errors.AsType[*unifi.APIError](err); ok {
+			if apiErr.HTTPStatus == http.StatusMethodNotAllowed {
+				return SubmitResult{}, &unifi.APIError{
+					Code:       unifi.CodeBrokerUnsupported,
+					Detail:     "broker does not support this operation",
+					HTTPStatus: apiErr.HTTPStatus,
+				}
 			}
-			return SubmitResult{}, &unifi.APIError{
-				Code:       apiErr.Code,
-				Detail:     detail,
-				HTTPStatus: apiErr.HTTPStatus,
+			if apiErr.Code == unifi.CodeBrokerUnavailable || apiErr.Code == unifi.CodeBrokerInvalid {
+				detail := "broker approval request outcome is unknown after POST; check pending requests before retrying and do not retry blindly"
+				if apiErr.HTTPStatus > 0 {
+					detail = fmt.Sprintf("broker returned HTTP %d; approval request outcome is unknown after POST; check pending requests before retrying and do not retry blindly", apiErr.HTTPStatus)
+				}
+				return SubmitResult{}, &unifi.APIError{
+					Code:       apiErr.Code,
+					Detail:     detail,
+					HTTPStatus: apiErr.HTTPStatus,
+				}
 			}
 		}
 		return SubmitResult{}, err
@@ -372,7 +452,7 @@ func (c *Client) Status(ctx context.Context, requestID string) (RequestStatus, e
 	if gotID, ok := resp["request_id"].(string); !ok || gotID != normID {
 		return RequestStatus{}, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned a different request")
 	}
-	res, err := parseRequestResult(resp["result"])
+	res, err := parseRequestResult(resp["result"], false)
 	if err != nil {
 		return RequestStatus{}, err
 	}
@@ -430,7 +510,7 @@ func (c *Client) ListRequests(ctx context.Context, status string, limit int) ([]
 		if err != nil {
 			return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid request summary")
 		}
-		res, err := parseRequestResult(obj["result"])
+		res, err := parseRequestResult(obj["result"], true)
 		if err != nil {
 			return nil, err
 		}
@@ -525,7 +605,33 @@ func parseQueueIDs(raw any) ([]string, error) {
 	return out, nil
 }
 
-func parseRequestResult(raw any) (*RequestResult, error) {
+var (
+	allowedReorderStatuses = map[string]struct{}{
+		"none":                    {},
+		"verified":                {},
+		"skipped_already_matched": {},
+		"uncertain":               {},
+		"not_attempted":           {},
+	}
+	allowedBatchStepOps = map[string]struct{}{
+		policy.OpCreate: {},
+		policy.OpUpdate: {},
+		policy.OpDelete: {},
+	}
+	allowedBatchStepStatuses = map[string]struct{}{
+		"verified":      {},
+		"uncertain":     {},
+		"not_attempted": {},
+	}
+)
+
+// ParseRequestResult validates an allowlisted broker RequestResult payload.
+// Exported for fuzz testing; callers outside broker tests normally use Status/ListRequests.
+func ParseRequestResult(raw any, allowSummary bool) (*RequestResult, error) {
+	return parseRequestResult(raw, allowSummary)
+}
+
+func parseRequestResult(raw any, allowSummary bool) (*RequestResult, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -533,12 +639,342 @@ func parseRequestResult(raw any) (*RequestResult, error) {
 	if !ok || obj == nil {
 		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid outcome")
 	}
+	rawBatch, hasBatch := obj["batch"]
+	if hasBatch && rawBatch != nil {
+		if obj["observed_policy_id"] != nil || obj["observed_list_id"] != nil {
+			return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned conflicting single-op and batch outcome fields")
+		}
+		batch, err := parseBatchResult(rawBatch, allowSummary)
+		if err != nil {
+			return nil, err
+		}
+		return &RequestResult{
+			State: optionalString(obj["state"]),
+			Code:  optionalString(obj["code"]),
+			Batch: batch,
+		}, nil
+	}
+	_, hasPol := obj["observed_policy_id"]
+	_, hasList := obj["observed_list_id"]
 	return &RequestResult{
 		State:            optionalString(obj["state"]),
 		Code:             optionalString(obj["code"]),
 		ObservedPolicyID: optionalString(obj["observed_policy_id"]),
 		ObservedListID:   optionalString(obj["observed_list_id"]),
+		omitObservedIDs:  !hasPol && !hasList,
 	}, nil
+}
+
+func parseBatchResult(raw any, allowSummary bool) (*BatchResult, error) {
+	invalid := func() (*BatchResult, error) {
+		return nil, unifi.NewError(unifi.CodeBrokerInvalid, "broker returned an invalid batch outcome")
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok || obj == nil {
+		return invalid()
+	}
+	stepsTotal, ok := strictIntRange(obj["steps_total"], 1, policy.MaxBatchSteps)
+	if !ok {
+		return invalid()
+	}
+	stepsAttempted, ok := strictIntRange(obj["steps_attempted"], 0, stepsTotal)
+	if !ok {
+		return invalid()
+	}
+	stepsVerified, ok := strictIntRange(obj["steps_verified"], 0, stepsAttempted)
+	if !ok {
+		return invalid()
+	}
+	reorderStatus, ok := obj["reorder_status"].(string)
+	if !ok {
+		return invalid()
+	}
+	if _, valid := allowedReorderStatuses[reorderStatus]; !valid {
+		return invalid()
+	}
+	var failedStepIndex *int
+	if rawFailed, present := obj["failed_step_index"]; present && rawFailed != nil {
+		idx, ok := strictIntRange(rawFailed, 0, stepsTotal-1)
+		if !ok {
+			return invalid()
+		}
+		failedStepIndex = &idx
+	}
+
+	var created []BatchCreatedID
+	if rawCreated, present := obj["created_policy_ids"]; !present || rawCreated == nil {
+		if !allowSummary {
+			return invalid()
+		}
+	} else {
+		parsed, err := parseBatchCreatedIDs(rawCreated, stepsTotal)
+		if err != nil {
+			return invalid()
+		}
+		created = parsed
+	}
+	var updated []string
+	if rawUpdated, present := obj["updated_policy_ids"]; !present || rawUpdated == nil {
+		if !allowSummary {
+			return invalid()
+		}
+	} else {
+		parsed, err := parseBatchUUIDSlice(rawUpdated)
+		if err != nil {
+			return invalid()
+		}
+		updated = parsed
+	}
+	var deleted []string
+	if rawDeleted, present := obj["deleted_policy_ids"]; !present || rawDeleted == nil {
+		if !allowSummary {
+			return invalid()
+		}
+	} else {
+		parsed, err := parseBatchUUIDSlice(rawDeleted)
+		if err != nil {
+			return invalid()
+		}
+		deleted = parsed
+	}
+	if len(created)+len(updated)+len(deleted) > stepsVerified {
+		return invalid()
+	}
+
+	var steps []BatchStepResult
+	rawSteps, hasSteps := obj["steps"]
+	if !hasSteps || rawSteps == nil {
+		if !allowSummary {
+			return invalid()
+		}
+	} else {
+		items, ok := rawSteps.([]any)
+		if !ok || items == nil || len(items) != stepsTotal {
+			return invalid()
+		}
+		steps = make([]BatchStepResult, 0, len(items))
+		verifiedCount := 0
+		uncertainCount := 0
+		expectedCreated := make([]BatchCreatedID, 0)
+		expectedUpdated := make([]string, 0)
+		expectedDeleted := make([]string, 0)
+		for i, item := range items {
+			sobj, ok := item.(map[string]any)
+			if !ok || sobj == nil {
+				return invalid()
+			}
+			idx, ok := strictIntRange(sobj["index"], 0, stepsTotal-1)
+			if !ok || idx != i {
+				return invalid()
+			}
+			op, ok := sobj["op"].(string)
+			if !ok {
+				return invalid()
+			}
+			if _, valid := allowedBatchStepOps[op]; !valid {
+				return invalid()
+			}
+			status, ok := sobj["status"].(string)
+			if !ok {
+				return invalid()
+			}
+			if _, valid := allowedBatchStepStatuses[status]; !valid {
+				return invalid()
+			}
+			var clientRef *string
+			if rawRef, present := sobj["client_ref"]; present {
+				if op != policy.OpCreate {
+					return invalid()
+				}
+				if rawRef != nil {
+					refStr, ok := rawRef.(string)
+					if !ok {
+						return invalid()
+					}
+					normRef, err := policy.ParseClientRef(refStr)
+					if err != nil {
+						return invalid()
+					}
+					clientRef = &normRef
+				}
+			}
+			var polID *string
+			if rawPID, present := sobj["policy_id"]; present && rawPID != nil {
+				pidStr, ok := rawPID.(string)
+				if !ok {
+					return invalid()
+				}
+				normPID, err := policy.ParseUUID(pidStr)
+				if err != nil {
+					return invalid()
+				}
+				polID = &normPID
+			}
+			if op != policy.OpCreate && polID == nil {
+				return invalid()
+			}
+			if op == policy.OpCreate && status == "verified" && polID == nil {
+				return invalid()
+			}
+			steps = append(steps, BatchStepResult{
+				Index:     idx,
+				Op:        op,
+				ClientRef: clientRef,
+				PolicyID:  polID,
+				Status:    status,
+			})
+			switch status {
+			case "verified":
+				verifiedCount++
+				switch op {
+				case policy.OpCreate:
+					expectedCreated = append(expectedCreated, BatchCreatedID{
+						StepIndex: idx,
+						ClientRef: clientRef,
+						PolicyID:  *polID,
+					})
+				case policy.OpUpdate:
+					expectedUpdated = append(expectedUpdated, *polID)
+				case policy.OpDelete:
+					expectedDeleted = append(expectedDeleted, *polID)
+				}
+			case "uncertain":
+				uncertainCount++
+			}
+		}
+		if verifiedCount != stepsVerified || verifiedCount+uncertainCount != stepsAttempted {
+			return invalid()
+		}
+		if failedStepIndex != nil && steps[*failedStepIndex].Status == "verified" {
+			return invalid()
+		}
+		if created != nil && !equalBatchCreatedIDs(created, expectedCreated) {
+			return invalid()
+		}
+		if updated != nil && !slices.Equal(updated, expectedUpdated) {
+			return invalid()
+		}
+		if deleted != nil && !slices.Equal(deleted, expectedDeleted) {
+			return invalid()
+		}
+	}
+
+	return &BatchResult{
+		CreatedPolicyIDs: created,
+		UpdatedPolicyIDs: updated,
+		DeletedPolicyIDs: deleted,
+		ReorderStatus:    reorderStatus,
+		StepsTotal:       stepsTotal,
+		StepsAttempted:   stepsAttempted,
+		StepsVerified:    stepsVerified,
+		FailedStepIndex:  failedStepIndex,
+		Steps:            steps,
+	}, nil
+}
+
+func equalBatchCreatedIDs(a, b []BatchCreatedID) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].StepIndex != b[i].StepIndex || a[i].PolicyID != b[i].PolicyID {
+			return false
+		}
+		if (a[i].ClientRef == nil) != (b[i].ClientRef == nil) {
+			return false
+		}
+		if a[i].ClientRef != nil && *a[i].ClientRef != *b[i].ClientRef {
+			return false
+		}
+	}
+	return true
+}
+
+func parseBatchCreatedIDs(raw any, stepsTotal int) ([]BatchCreatedID, error) {
+	items, ok := raw.([]any)
+	if !ok || items == nil || len(items) > policy.MaxBatchSteps {
+		return nil, errors.New("invalid created_policy_ids")
+	}
+	out := make([]BatchCreatedID, 0, len(items))
+	seenPol := make(map[string]struct{}, len(items))
+	seenStep := make(map[int]struct{}, len(items))
+	for _, item := range items {
+		obj, ok := item.(map[string]any)
+		if !ok || obj == nil {
+			return nil, errors.New("invalid created_policy_ids entry")
+		}
+		stepIdx, ok := strictIntRange(obj["step_index"], 0, stepsTotal-1)
+		if !ok {
+			return nil, errors.New("invalid created_policy_ids step_index")
+		}
+		if _, dup := seenStep[stepIdx]; dup {
+			return nil, errors.New("duplicate created_policy_ids step_index")
+		}
+		seenStep[stepIdx] = struct{}{}
+		var clientRef *string
+		if rawRef, present := obj["client_ref"]; present && rawRef != nil {
+			refStr, ok := rawRef.(string)
+			if !ok {
+				return nil, errors.New("invalid created_policy_ids client_ref")
+			}
+			normRef, err := policy.ParseClientRef(refStr)
+			if err != nil {
+				return nil, errors.New("invalid created_policy_ids client_ref")
+			}
+			clientRef = &normRef
+		}
+		rawPID, ok := obj["policy_id"].(string)
+		if !ok {
+			return nil, errors.New("invalid created_policy_ids policy_id")
+		}
+		polID, err := policy.ParseUUID(rawPID)
+		if err != nil {
+			return nil, errors.New("invalid created_policy_ids policy_id")
+		}
+		if _, dup := seenPol[polID]; dup {
+			return nil, errors.New("duplicate created_policy_ids policy_id")
+		}
+		seenPol[polID] = struct{}{}
+		out = append(out, BatchCreatedID{
+			StepIndex: stepIdx,
+			ClientRef: clientRef,
+			PolicyID:  polID,
+		})
+	}
+	return out, nil
+}
+
+func parseBatchUUIDSlice(raw any) ([]string, error) {
+	items, ok := raw.([]any)
+	if !ok || items == nil || len(items) > policy.MaxBatchSteps {
+		return nil, errors.New("invalid uuid slice")
+	}
+	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return nil, errors.New("invalid uuid entry")
+		}
+		norm, err := policy.ParseUUID(s)
+		if err != nil {
+			return nil, errors.New("invalid uuid entry")
+		}
+		if _, dup := seen[norm]; dup {
+			return nil, errors.New("duplicate uuid entry")
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out, nil
+}
+
+func strictIntRange(raw any, minVal, maxVal int) (int, bool) {
+	v, ok := strictInt64(raw)
+	if !ok || v < int64(minVal) || v > int64(maxVal) {
+		return 0, false
+	}
+	return int(v), true
 }
 
 func optionalString(raw any) *string {

@@ -623,8 +623,8 @@ func TestModeToolInventoryAndAnnotations(t *testing.T) {
 			}
 		}
 		slices.Sort(got)
-		if len(got) != 18 || !slices.Equal(got, want) {
-			t.Fatalf("tools = %v (len %d), want %v (len 18)", got, len(got), want)
+		if len(got) != 19 || !slices.Equal(got, want) {
+			t.Fatalf("tools = %v (len %d), want %v (len 19)", got, len(got), want)
 		}
 		assertNoForbiddenTools(t, got)
 	})
@@ -656,8 +656,8 @@ func TestModeToolInventoryAndAnnotations(t *testing.T) {
 			}
 		}
 		slices.Sort(got)
-		if len(got) != 16 || !slices.Equal(got, want) {
-			t.Fatalf("tools = %v (len %d), want %v (len 16)", got, len(got), want)
+		if len(got) != 17 || !slices.Equal(got, want) {
+			t.Fatalf("tools = %v (len %d), want %v (len 17)", got, len(got), want)
 		}
 		assertNoForbiddenTools(t, got)
 	})

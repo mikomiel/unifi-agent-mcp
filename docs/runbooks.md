@@ -186,6 +186,23 @@ On any broker or per-request failure, `unifi-firewall-executor` emits a single-l
 
 Note that `unifi-firewall-executor`'s automatic reconciliation loop (fed by `recover_ids`) **never** sends a second write; it only calls read-back to resolve consumed claims.
 
+### Partial `policy_batch` Recovery (`UNIFI_BATCH_PARTIAL_UNCERTAIN`)
+
+When a `policy_batch` halts mid-batch (write error, timeout, read-back mismatch, grant expiry before a later step or `after_order`, or panic), the executor **never retries** the failing step and **never rolls back** earlier verified steps.
+
+1. Read `result.batch` from `unifi_firewall_request_status(request_id)` (or the `unifi.executor.outcome` / `unifi.direct.outcome` journal line). Note:
+   - `created_policy_ids`, `updated_policy_ids`, and `deleted_policy_ids` list **only** `status: "verified"` policy UUIDs.
+   - `failed_step_index` identifies the first unverified step (`null` when only `after_order` failed or halted after all steps verified).
+   - Every `steps[i]` entry shows `"verified"`, `"uncertain"`, or `"not_attempted"`. An uncertain `create` with a lost response reports `policy_id: null`.
+2. Inspect the target zone pair read-only with `unifi_firewall_policies(source_zone_id=..., destination_zone_id=...)` (checking both policies and `site.ordering`).
+3. For any `"uncertain"` step:
+   - `create` (`policy_id: null`): check the zone pair for a newly added disabled rule matching the approved `name`, `description`, and selectors.
+   - `update`: compare live rule fields against the approved `after` body (remember `reportFlowEnabled` defaults to `true` when omitted/cleared).
+   - `delete`: confirm whether the rule UUID still exists and appears in `site.ordering`.
+   - `reorder_status: "uncertain"`: compare live `site.ordering` against the approved `after_order` (replacing verified `ref:` placeholders with their assigned UUIDs).
+4. **Never re-submit the original full batch.** Build one fresh, minimal proposal containing only the remaining unapplied steps (or a single `reorder` / cleanup `delete` request) from the current live state and ordering.
+5. Note on automatic `recover_ids` reconciliation: if the batch contains zero `create` steps, `Reconcile` can resolve it to `succeeded` / `UNIFI_VERIFIED` read-only when all `update`/`delete` steps and ordering match. If the batch contains any `create` step, `Reconcile` keeps every `create` step `"uncertain"` with `policy_id: null` (never guessing controller-assigned UUIDs) and requires manual live inspection above.
+
 ### Post-POST Broker Unknown Outcome (`UNIFI_BROKER_UNAVAILABLE` / `UNIFI_BROKER_INVALID`)
 
 A connection drop, timeout, HTTP `5xx`, or invalid response returned from `POST /v1/unifi/requests` may follow a request that `privilege-broker` **already queued**. Never retry the `*_request` call blindly, or you may submit a duplicate pending approval request.

@@ -58,7 +58,7 @@ CASES_DIR = HERE / "cases"
 START_TIMEOUT_S = 15.0
 CALL_TIMEOUT_S = 15.0
 PROCESS_TIMEOUT_S = 20.0
-EXECUTOR_CAPABILITIES = "policy,reorder,traffic_list"
+EXECUTOR_CAPABILITIES = "policy,reorder,traffic_list,policy_batch"
 
 
 class ContractFailure(AssertionError):

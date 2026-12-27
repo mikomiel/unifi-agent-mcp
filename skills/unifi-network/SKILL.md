@@ -12,8 +12,8 @@ Operate UniFi Network through `unifi-agent-mcp` (Go v1) with read-first diagnost
 | Mode | Write Capability | What You Should Do |
 | --- | --- | --- |
 | **Mode 1: Read-Only** (default) | None — 9 curated inspection tools (`unifi_config_map`, `unifi_active_clients`, `unifi_firewall_policies`, `unifi_trace_endpoint`, `unifi_traffic_matching_lists`, `unifi_device_health`, `unifi_wan_vpn_status`, `unifi_wifi_and_dns`, `unifi_audit_firewall`) | Diagnose and present recommended changes as exact proposals for the operator to apply manually. |
-| **Mode 2: Passkey 2FA via `privilege-broker`** (recommended) | 9 broker-backed tools (`unifi_firewall_{create,update,delete,reorder}_request`, `unifi_traffic_list_{create,update,delete}_request`, `unifi_firewall_request_status`, `unifi_firewall_list_requests`) → operator passkey approval → `unifi-firewall-executor` | Submit scoped proposals, hand the operator a clear summary + `approval_url`, and track status via `unifi_firewall_request_status`. Note: `unifi_firewall_list_requests` fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0`. |
-| **Mode 3: Unsafe Direct** (opt-in, not recommended for production/homelab) | Direct writes via `--unsafe-direct-writes` + `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK` (optional `--unsafe-direct-unscoped`) exposing 7 `*_direct` tools (`unifi_firewall_{create,update,delete,reorder}_direct`, `unifi_traffic_list_{create,update,delete}_direct`) with structured `unifi.direct.outcome` audit logging | Treat every mutation as high risk; still follow inspect → create disabled → reorder → enable, and verify post-write read-back. |
+| **Mode 2: Passkey 2FA via `privilege-broker`** (recommended) | 10 broker-backed tools (`unifi_firewall_{create,update,delete,reorder,batch}_request`, `unifi_traffic_list_{create,update,delete}_request`, `unifi_firewall_request_status`, `unifi_firewall_list_requests`) → operator passkey approval → `unifi-firewall-executor` | Submit scoped proposals, hand the operator a clear summary + `approval_url`, and track status via `unifi_firewall_request_status`. Note: `unifi_firewall_list_requests` fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0`. |
+| **Mode 3: Unsafe Direct** (opt-in, not recommended for production/homelab) | Direct writes via `--unsafe-direct-writes` + `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK` (optional `--unsafe-direct-unscoped`) exposing 8 `*_direct` tools (`unifi_firewall_{create,update,delete,reorder,batch}_direct`, `unifi_traffic_list_{create,update,delete}_direct`) with structured `unifi.direct.outcome` audit logging | Treat every mutation as high risk; still inspect first, start created rules disabled, and verify post-write read-back. |
 
 **Hard-blocked in every mode:** `SYSTEM_DEFINED` rules, default-index (`2147483647`) rules, VLAN/network deletion, firewall zone deletion, device unadoption, and Wi-Fi passphrase/PSK disclosure.
 
@@ -55,7 +55,7 @@ If `partial: true` or `truncated: true` is returned, **state explicitly** which 
 
 ## Safe Firewall Change Workflow
 
-Always follow this four-step sequence for a new rule:
+For a coordinated single-zone-pair change (`1`–`20` `create`/`update`/`delete` steps plus optional `after_order`, within `32 KiB` canonical JSON), prefer **`unifi_firewall_batch_request`** (or **`unifi_firewall_batch_direct`** in Mode 3) so one passkey approval binds the whole batch: `create` steps still start with `enabled: false`, use `ref:`-prefixed `client_ref` placeholders when referenced in `after_order`, and redundant ordering writes are skipped (`skipped_already_matched`). For simple single-step changes or enabling a rule after creation, follow this four-step sequence:
 
 1. **Inspect** — Call `unifi_config_map()` and `unifi_firewall_policies(source_zone_id=..., destination_zone_id=...)` to verify exact zone UUIDs, existing rules, `site.ordering`, and any traffic matching list UUIDs.
 2. **Create disabled** — Call `unifi_firewall_create_request` (or `unifi_firewall_create_direct` in Mode 3). Created rules **always start with `enabled: false`**. Wait for operator approval (Mode 2) and verify `succeeded` / `UNIFI_VERIFIED` with `observed_policy_id`.
@@ -93,6 +93,13 @@ The UniFi Integration API has no `ETag` or conditional write. Every policy propo
 3. Inspect live controller state read-only (`unifi_firewall_policies` with both zone IDs; for a lost `create`, search by `name`, `description`, and selectors).
 4. If the change **is** already present and matches intent, treat it as applied and do not resubmit. If it is genuinely absent, report the finding and ask the operator before submitting a fresh proposal.
 
+### On `UNIFI_BATCH_PARTIAL_UNCERTAIN` (`state: "uncertain"`)
+
+1. **Zero automatic retry or rollback occurred.** Never re-submit the original full batch.
+2. Read `result.batch` from `unifi_firewall_request_status(request_id)` (full ID lists and `steps` live on the single-request status route, not the compact list summary): `created_policy_ids`, `updated_policy_ids`, and `deleted_policy_ids` contain verified-only UUIDs, while `steps[i].status` marks `"verified"`, `"uncertain"`, or `"not_attempted"`.
+3. Inspect live controller state read-only (`unifi_firewall_policies` with both zone IDs; for an uncertain `create` with `policy_id: null`, search by `name`, `description`, and selectors).
+4. Submit **one** fresh minimal follow-up proposal covering only the remaining unapplied steps (or a single `reorder`/cleanup `delete`) built from the live snapshot.
+
 ### On `UNIFI_SCAN_INCOMPLETE` or `UNIFI_TRAFFIC_LIST_REFERENCED`
 
 - `UNIFI_SCAN_INCOMPLETE`: Nothing was written; a policy page failed, drifted, or exceeded `2,000` rules during the site-wide reference scan. Pause concurrent edits and retry after the controller stabilizes.
@@ -111,7 +118,7 @@ When a `*_request` tool returns `{request_id, status: "pending", approval_url}`,
 Approval required: <operation> (<target summary>)
 - Site / Zone pair: <site name/UUID> | <source zone> -> <destination zone>
 - Policy / List ID: <UUID or "new (starts disabled)">
-- Key change: <action, protocol, src/dst, ports, enabled/reportFlowEnabled, or list diff>
+- Key change: <action, protocol, src/dst, ports, enabled/reportFlowEnabled, list diff, or policy_batch step counts and whether after_order is included>
 - Reason: <exact reason sent>
 - Request ID: <request_id>
 - Approve (passkey): <approval_url>

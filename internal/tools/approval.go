@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mikomiel/unifi-agent-mcp/internal/broker"
+	"github.com/mikomiel/unifi-agent-mcp/internal/firewall"
 	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
 	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
 )
@@ -19,6 +20,7 @@ var approvalToolNames = []string{
 	"unifi_firewall_update_request",
 	"unifi_firewall_delete_request",
 	"unifi_firewall_reorder_request",
+	"unifi_firewall_batch_request",
 	"unifi_traffic_list_create_request",
 	"unifi_traffic_list_update_request",
 	"unifi_traffic_list_delete_request",
@@ -32,7 +34,7 @@ func ApprovalToolNames() []string {
 }
 
 // NewApprovalServer returns an MCP server exposing the 9 read-only diagnostic tools
-// plus the 9 Mode 2 approval proposal, status, and request listing tools.
+// plus the 10 Mode 2 approval proposal, status, and request listing tools (19 total).
 func NewApprovalServer(impl *mcp.Implementation, backend Backend) (*mcp.Server, error) {
 	if backend.Controller == nil || backend.Broker == nil {
 		return nil, unifi.NewError(unifi.CodeMCPConfig, "approval mode requires controller and broker clients")
@@ -115,6 +117,56 @@ func reorderInputSchema() map[string]any {
 	}, []string{"site_id", "source_zone", "destination_zone", "order", "reason"})
 }
 
+func batchInputSchema() map[string]any {
+	stringList := map[string]any{
+		"type":  "array",
+		"items": map[string]any{"type": "string", "minLength": 1},
+	}
+	createStep := objectSchema(map[string]any{
+		"op": map[string]any{"type": "string", "const": policy.OpCreate},
+		"client_ref": map[string]any{
+			"type":        []string{"string", "null"},
+			"pattern":     `^ref:[a-z0-9][a-z0-9_-]{0,59}$`,
+			"description": "Optional symbolic placeholder (required when after_order is provided).",
+		},
+		"rule": freeformObjectProp("Firewall policy fields for a new disabled user-defined rule."),
+	}, []string{"op", "rule"})
+	updateStep := objectSchema(map[string]any{
+		"op":        map[string]any{"type": "string", "const": policy.OpUpdate},
+		"policy_id": stringIDProp("Target user-defined firewall policy UUID."),
+		"edit":      freeformObjectProp("Partial firewall policy edit object."),
+	}, []string{"op", "policy_id", "edit"})
+	deleteStep := objectSchema(map[string]any{
+		"op":        map[string]any{"type": "string", "const": policy.OpDelete},
+		"policy_id": stringIDProp("Target user-defined firewall policy UUID."),
+	}, []string{"op", "policy_id"})
+	return objectSchema(map[string]any{
+		"site_id":          stringIDProp("Target UniFi site UUID."),
+		"source_zone":      stringIDProp("Source firewall zone UUID."),
+		"destination_zone": stringIDProp("Destination firewall zone UUID."),
+		"steps": map[string]any{
+			"type":     "array",
+			"minItems": 1,
+			"maxItems": policy.MaxBatchSteps,
+			"items": map[string]any{
+				"oneOf": []any{createStep, updateStep, deleteStep},
+			},
+			"description": "Ordered policy mutation steps (1-20) within the target zone pair.",
+		},
+		"after_order": map[string]any{
+			"type":                 []string{"object", "null"},
+			"additionalProperties": false,
+			"required":             []string{"beforeSystemDefined", "afterSystemDefined"},
+			"properties": map[string]any{
+				"beforeSystemDefined": stringList,
+				"afterSystemDefined":  stringList,
+			},
+			"description": "Optional final policy ordering referencing surviving UUIDs and ref: placeholders.",
+		},
+		"reason": reasonProp(),
+	}, []string{"site_id", "source_zone", "destination_zone", "steps", "reason"})
+}
+
 func listCreateInputSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"site_id":      stringIDProp("Target UniFi site UUID."),
@@ -152,26 +204,30 @@ func decodeObjectArg(raw jsontext.Value, field string) (map[string]any, error) {
 }
 
 func decodeRuleOrderArg(raw jsontext.Value) (policy.RuleOrder, error) {
+	return decodeRuleOrderField(raw, "order")
+}
+
+func decodeRuleOrderField(raw jsontext.Value, field string) (policy.RuleOrder, error) {
 	if isOmittedOrNull(raw) {
-		return policy.RuleOrder{}, unifi.NewError(unifi.CodeInputInvalid, "order must be an object")
+		return policy.RuleOrder{}, unifi.NewError(unifi.CodeInputInvalid, field+" must be an object")
 	}
 	trimmed := bytes.TrimSpace(raw)
 	dec := jsontext.NewDecoder(bytes.NewReader(trimmed))
 	if dec.PeekKind() != '{' {
-		return policy.RuleOrder{}, unifi.NewError(unifi.CodeInputInvalid, "order must be an object")
+		return policy.RuleOrder{}, unifi.NewError(unifi.CodeInputInvalid, field+" must be an object")
 	}
 	var rawOrder struct {
 		Before jsontext.Value `json:"beforeSystemDefined"`
 		After  jsontext.Value `json:"afterSystemDefined"`
 	}
 	if err := json.Unmarshal(trimmed, &rawOrder, json.RejectUnknownMembers(true)); err != nil {
-		return policy.RuleOrder{}, unifi.NewError(unifi.CodeInputInvalid, "order must be a valid object")
+		return policy.RuleOrder{}, unifi.NewError(unifi.CodeInputInvalid, field+" must be a valid object")
 	}
-	before, err := decodeStringArrayArg(rawOrder.Before, "order.beforeSystemDefined")
+	before, err := decodeStringArrayArg(rawOrder.Before, field+".beforeSystemDefined")
 	if err != nil {
 		return policy.RuleOrder{}, err
 	}
-	after, err := decodeStringArrayArg(rawOrder.After, "order.afterSystemDefined")
+	after, err := decodeStringArrayArg(rawOrder.After, field+".afterSystemDefined")
 	if err != nil {
 		return policy.RuleOrder{}, err
 	}
@@ -179,6 +235,170 @@ func decodeRuleOrderArg(raw jsontext.Value) (policy.RuleOrder, error) {
 		BeforeSystemDefined: before,
 		AfterSystemDefined:  after,
 	}, nil
+}
+
+func decodeOptionalRuleOrderField(raw jsontext.Value, field string) (*policy.RuleOrder, error) {
+	if isOmittedOrNull(raw) {
+		return nil, nil
+	}
+	order, err := decodeRuleOrderField(raw, field)
+	if err != nil {
+		return nil, err
+	}
+	return &order, nil
+}
+
+type batchCallArgs struct {
+	siteID     string
+	srcZone    string
+	dstZone    string
+	steps      []firewall.BatchStepInput
+	afterOrder *policy.RuleOrder
+	reason     string
+}
+
+func decodeBatchCallArgs(raw []byte) (batchCallArgs, jsontext.Value, error) {
+	var args struct {
+		SiteID          jsontext.Value `json:"site_id"`
+		SourceZone      jsontext.Value `json:"source_zone"`
+		DestinationZone jsontext.Value `json:"destination_zone"`
+		Steps           jsontext.Value `json:"steps"`
+		AfterOrder      jsontext.Value `json:"after_order"`
+		Reason          jsontext.Value `json:"reason"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return batchCallArgs{}, nil, err
+	}
+	siteID, err := decodeRequiredStringArg(args.SiteID, "site_id")
+	if err != nil {
+		return batchCallArgs{}, args.Reason, err
+	}
+	srcZone, err := decodeRequiredStringArg(args.SourceZone, "source_zone")
+	if err != nil {
+		return batchCallArgs{}, args.Reason, err
+	}
+	dstZone, err := decodeRequiredStringArg(args.DestinationZone, "destination_zone")
+	if err != nil {
+		return batchCallArgs{}, args.Reason, err
+	}
+	steps, err := decodeBatchStepsArg(args.Steps)
+	if err != nil {
+		return batchCallArgs{}, args.Reason, err
+	}
+	afterOrder, err := decodeOptionalRuleOrderField(args.AfterOrder, "after_order")
+	if err != nil {
+		return batchCallArgs{}, args.Reason, err
+	}
+	reason, err := decodeRequiredStringArg(args.Reason, "reason")
+	if err != nil {
+		return batchCallArgs{}, args.Reason, err
+	}
+	return batchCallArgs{
+		siteID:     siteID,
+		srcZone:    srcZone,
+		dstZone:    dstZone,
+		steps:      steps,
+		afterOrder: afterOrder,
+		reason:     reason,
+	}, args.Reason, nil
+}
+
+func decodeBatchStepsArg(raw jsontext.Value) ([]firewall.BatchStepInput, error) {
+	if isOmittedOrNull(raw) {
+		return nil, unifi.NewError(unifi.CodeInputInvalid, "steps must be an array")
+	}
+	trimmed := bytes.TrimSpace(raw)
+	dec := jsontext.NewDecoder(bytes.NewReader(trimmed))
+	if dec.PeekKind() != '[' {
+		return nil, unifi.NewError(unifi.CodeInputInvalid, "steps must be an array")
+	}
+	var rawItems []jsontext.Value
+	if err := json.Unmarshal(trimmed, &rawItems); err != nil {
+		return nil, unifi.NewError(unifi.CodeInputInvalid, "steps must be an array")
+	}
+	if len(rawItems) < 1 || len(rawItems) > policy.MaxBatchSteps {
+		return nil, unifi.NewError(unifi.CodeInputInvalid, "steps must contain between 1 and 20 items")
+	}
+	out := make([]firewall.BatchStepInput, 0, len(rawItems))
+	for _, item := range rawItems {
+		itemTrimmed := bytes.TrimSpace(item)
+		itemDec := jsontext.NewDecoder(bytes.NewReader(itemTrimmed))
+		if itemDec.PeekKind() != '{' {
+			return nil, unifi.NewError(unifi.CodeInputInvalid, "each batch step must be an object")
+		}
+		var step struct {
+			Op        jsontext.Value `json:"op"`
+			ClientRef jsontext.Value `json:"client_ref"`
+			Rule      jsontext.Value `json:"rule"`
+			PolicyID  jsontext.Value `json:"policy_id"`
+			Edit      jsontext.Value `json:"edit"`
+		}
+		if err := json.Unmarshal(itemTrimmed, &step, json.RejectUnknownMembers(true)); err != nil {
+			return nil, unifi.NewError(unifi.CodeInputInvalid, "invalid batch step")
+		}
+		op, err := decodeRequiredStringArg(step.Op, "op")
+		if err != nil {
+			return nil, err
+		}
+		switch op {
+		case policy.OpCreate:
+			if len(step.PolicyID) > 0 || len(step.Edit) > 0 {
+				return nil, unifi.NewError(unifi.CodeInputInvalid, "invalid create step fields")
+			}
+			var clientRef string
+			if !isOmittedOrNull(step.ClientRef) {
+				var s string
+				if err := json.Unmarshal(bytes.TrimSpace(step.ClientRef), &s); err != nil {
+					return nil, unifi.NewError(unifi.CodeInputInvalid, "client_ref must be a string")
+				}
+				clientRef, err = policy.ParseClientRef(s)
+				if err != nil {
+					return nil, unifi.NewError(unifi.CodeInputInvalid, "client_ref must match ref:[a-z0-9][a-z0-9_-]{0,59}")
+				}
+			}
+			rule, err := decodeObjectArg(step.Rule, "rule")
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, firewall.BatchStepInput{
+				Op:        op,
+				ClientRef: clientRef,
+				Rule:      rule,
+			})
+		case policy.OpUpdate:
+			if len(step.ClientRef) > 0 || len(step.Rule) > 0 {
+				return nil, unifi.NewError(unifi.CodeInputInvalid, "invalid update step fields")
+			}
+			polID, err := decodeRequiredStringArg(step.PolicyID, "policy_id")
+			if err != nil {
+				return nil, err
+			}
+			edit, err := decodeObjectArg(step.Edit, "edit")
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, firewall.BatchStepInput{
+				Op:       op,
+				PolicyID: polID,
+				Edit:     edit,
+			})
+		case policy.OpDelete:
+			if len(step.ClientRef) > 0 || len(step.Rule) > 0 || len(step.Edit) > 0 {
+				return nil, unifi.NewError(unifi.CodeInputInvalid, "invalid delete step fields")
+			}
+			polID, err := decodeRequiredStringArg(step.PolicyID, "policy_id")
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, firewall.BatchStepInput{
+				Op:       op,
+				PolicyID: polID,
+			})
+		default:
+			return nil, unifi.NewError(unifi.CodeInputInvalid, "unsupported batch step operation")
+		}
+	}
+	return out, nil
 }
 
 func decodeStringArrayArg(raw jsontext.Value, field string) ([]string, error) {
@@ -350,6 +570,20 @@ func registerApprovalTools(server *mcp.Server, backend Backend) {
 			return nil, err
 		}
 		proposal, err := backend.Controller.ReorderPreview(ctx, siteID, srcZone, dstZone, order, reason)
+		return submitProposal(ctx, backend, proposal, err)
+	})
+
+	registerWriteTool(server, &mcp.Tool{
+		Name:        "unifi_firewall_batch_request",
+		Description: "Queue a single-approval batch of user-defined firewall policy mutations and optional final ordering within one zone pair.",
+		InputSchema: batchInputSchema(),
+		Annotations: proposalAnnotations(),
+	}, backend, toolApprovalWrite, func(ctx context.Context, raw []byte) (any, error) {
+		args, _, err := decodeBatchCallArgs(raw)
+		if err != nil {
+			return nil, err
+		}
+		proposal, err := backend.Controller.BatchPreview(ctx, args.siteID, args.srcZone, args.dstZone, args.steps, args.afterOrder, args.reason)
 		return submitProposal(ctx, backend, proposal, err)
 	})
 
