@@ -8,10 +8,13 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	json "encoding/json/v2"
 	"encoding/pem"
 	"maps"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -890,4 +893,137 @@ func TestDirectModeWarningOnStderrOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckFlagOfflineAndSubcommandRejection(t *testing.T) {
+	fx := buildMCPFixtures(t)
+	validReadOnly := map[string]string{
+		"UNIFI_NETWORK_URL":     "https://192.0.2.1",
+		"UNIFI_NETWORK_API_KEY": testAPIKey,
+		"UNIFI_MCP_TRANSPORT":   "streamable-http",
+		"UNIFI_MCP_HOST":        "127.0.0.1",
+		"UNIFI_MCP_PORT":        "18999",
+	}
+
+	t.Run("valid config exits 0 without network or bind", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--check"}, mapEnv(validReadOnly), &stdout, &stderr, nil)
+		if code != 0 || stdout.String() != "ok\n" || stderr.Len() != 0 {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("invalid config exits 2", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--check"}, mapEnv(map[string]string{"UNIFI_NETWORK_URL": "http://192.0.2.1"}), &stdout, &stderr, nil)
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), unifi.CodeAPINotConfigured) {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("incompatible subcommand and flag combinations exit 2", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--check", "doctor"},
+			{"doctor", "--check"},
+			{"--check", "--version"},
+			{"--check", "pin-cert"},
+			{"--check", "init-scope"},
+		} {
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), args, mapEnv(validReadOnly), &stdout, &stderr, nil)
+			if code != 2 || stdout.Len() != 0 {
+				t.Fatalf("args=%v code=%d stdout=%q stderr=%q", args, code, stdout.String(), stderr.String())
+			}
+		}
+	})
+
+	t.Run("valid approval mode check exits 0 offline", func(t *testing.T) {
+		env := cloneEnv(baseApprovalEnv(fx), map[string]string{"UNIFI_MCP_ISOLATED_APPROVAL": "1"})
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--check"}, mapEnv(env), &stdout, &stderr, nil)
+		if code != 0 || stdout.String() != "ok\n" || stderr.Len() != 0 {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
+}
+
+func TestSubcommandDispatch(t *testing.T) {
+	t.Run("doctor config failure exits 2 with json", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"doctor", "--json"}, mapEnv(nil), &stdout, &stderr, nil)
+		if code != 2 {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		var rep struct {
+			OK bool `json:"ok"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil || rep.OK {
+			t.Fatalf("unexpected doctor json: %q err=%v", stdout.String(), err)
+		}
+	})
+
+	t.Run("doctor healthy readonly server exits 0", func(t *testing.T) {
+		const siteID = "00000000-0000-4000-8000-000000000001"
+		const zone1 = "00000000-0000-4000-8000-000000000010"
+		const zone2 = "00000000-0000-4000-8000-000000000011"
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-API-Key") != testAPIKey {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1/info":
+				_, _ = w.Write([]byte(`{"applicationVersion":"10.0.1"}`))
+			case "/v1/sites":
+				_, _ = w.Write([]byte(`{"data":[{"id":"` + siteID + `","name":"Default"}],"totalCount":1}`))
+			case "/v1/sites/" + siteID + "/firewall/zones":
+				_, _ = w.Write([]byte(`{"data":[{"id":"` + zone1 + `","name":"Internal"},{"id":"` + zone2 + `","name":"IoT"}],"totalCount":2}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":[],"totalCount":0}`))
+			}
+		}))
+		defer srv.Close()
+
+		pinPath := filepath.Join(t.TempDir(), "ctrl.pem")
+		var pinOut, pinErr bytes.Buffer
+		if code := run(context.Background(), []string{"pin-cert", "--url", srv.URL, "--out", pinPath, "--yes"}, mapEnv(nil), &pinOut, &pinErr, nil); code != 0 {
+			t.Fatalf("pin-cert code=%d stderr=%q", code, pinErr.String())
+		}
+
+		env := map[string]string{
+			"UNIFI_NETWORK_URL":              srv.URL,
+			"UNIFI_NETWORK_API_KEY":          testAPIKey,
+			"UNIFI_NETWORK_PINNED_CERT_FILE": pinPath,
+		}
+		var docOut, docErr bytes.Buffer
+		if code := run(context.Background(), []string{"doctor"}, mapEnv(env), &docOut, &docErr, nil); code != 0 {
+			t.Fatalf("doctor code=%d stdout=%q stderr=%q", code, docOut.String(), docErr.String())
+		}
+		if !strings.Contains(docOut.String(), "ok: controller_sites:") {
+			t.Fatalf("unexpected doctor stdout: %q", docOut.String())
+		}
+
+		// init-scope must work without UNIFI_FIREWALL_SCOPE_FILE or broker settings.
+		var initOut, initErr bytes.Buffer
+		if code := run(context.Background(), []string{"init-scope", "--site-id", siteID, "--source-zone", zone1, "--destination-zone", zone2}, mapEnv(env), &initOut, &initErr, nil); code != 0 {
+			t.Fatalf("init-scope code=%d stdout=%q stderr=%q", code, initOut.String(), initErr.String())
+		}
+		if !strings.Contains(initOut.String(), siteID) || !strings.Contains(initErr.String(), "keep Gateway/management zones outside targets") {
+			t.Fatalf("unexpected init-scope output: stdout=%q stderr=%q", initOut.String(), initErr.String())
+		}
+	})
+
+	t.Run("help lists subcommands and check flag", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--help"}, mapEnv(nil), &stdout, &stderr, nil)
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		for _, want := range []string{"--check", "doctor", "pin-cert", "init-scope"} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Fatalf("help missing %q: %q", want, stdout.String())
+			}
+		}
+	})
 }

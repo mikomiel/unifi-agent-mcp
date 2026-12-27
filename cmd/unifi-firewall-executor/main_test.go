@@ -612,3 +612,126 @@ func TestRunOneShotAndDaemonEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+func TestExecutorCheckAndDoctor(t *testing.T) {
+	fx := buildFixtures(t)
+	env := baseValidEnv(fx)
+
+	t.Run("check valid exits 0 offline", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--check"}, mapEnv(env), &stdout, &stderr, nil)
+		if code != 0 || stdout.String() != "ok\n" || stderr.Len() != 0 {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("check invalid exits 2", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"--check"}, mapEnv(nil), &stdout, &stderr, nil)
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), unifi.CodeExecutorConfig) {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("incompatible subcommand and flag combinations exit 2", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--check", "doctor"},
+			{"doctor", "--check"},
+			{"--check", "--version"},
+		} {
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), args, mapEnv(env), &stdout, &stderr, nil)
+			if code != 2 || stdout.Len() != 0 {
+				t.Fatalf("args=%v code=%d stdout=%q stderr=%q", args, code, stdout.String(), stderr.String())
+			}
+		}
+	})
+
+	t.Run("doctor config failure exits 2 with json", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"doctor", "--json"}, mapEnv(nil), &stdout, &stderr, nil)
+		if code != 2 {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		var rep struct {
+			OK bool `json:"ok"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil || rep.OK {
+			t.Fatalf("unexpected doctor json: %q err=%v", stdout.String(), err)
+		}
+	})
+
+	t.Run("doctor end-to-end ok and broker 400 diagnostic", func(t *testing.T) {
+		ctrlSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-API-Key") != fx.writeKeyVal {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1/info":
+				_, _ = w.Write([]byte(`{"applicationVersion":"10.0.1"}`))
+			case "/v1/sites":
+				_, _ = w.Write([]byte(`{"data":[{"id":"` + mainTestSite + `","name":"Default"}],"totalCount":1}`))
+			case "/v1/sites/" + mainTestSite + "/firewall/zones":
+				_, _ = w.Write([]byte(`{"data":[{"id":"` + mainTestSrc + `","name":"Internal"},{"id":"` + mainTestDst + `","name":"IoT"}],"totalCount":2}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		ctrlSrv.TLS = fx.pinServerTLS
+		ctrlSrv.StartTLS()
+		defer ctrlSrv.Close()
+
+		var brokerStatus = http.StatusOK
+		brkSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/unifi/work" {
+				if brokerStatus != http.StatusOK {
+					http.Error(w, "bad caps", brokerStatus)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"request_ids":[],"recover_ids":[]}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		brkSrv.TLS = fx.serverTLS
+		brkSrv.StartTLS()
+		defer brkSrv.Close()
+
+		liveEnv := maps.Clone(env)
+		liveEnv["UNIFI_NETWORK_URL"] = ctrlSrv.URL
+		liveEnv["UNIFI_BROKER_URL"] = brkSrv.URL
+
+		var stdout, stderr bytes.Buffer
+		if code := run(context.Background(), []string{"doctor"}, mapEnv(liveEnv), &stdout, &stderr, nil); code != 0 {
+			t.Fatalf("doctor ok code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "ok: broker_mtls:") || !strings.Contains(stdout.String(), "ok: scope_uuids:") {
+			t.Fatalf("unexpected doctor stdout: %q", stdout.String())
+		}
+
+		brokerStatus = http.StatusBadRequest
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(context.Background(), []string{"doctor"}, mapEnv(liveEnv), &stdout, &stderr, nil); code != 1 {
+			t.Fatalf("doctor 400 code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "privilege-broker < 0.12.0") || !strings.Contains(stdout.String(), "policy_batch") {
+			t.Fatalf("missing policy_batch upgrade hint: %q", stdout.String())
+		}
+	})
+
+	t.Run("help lists check and doctor", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run(context.Background(), []string{"--help"}, mapEnv(nil), &stdout, &stderr, nil); code != 0 {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		for _, want := range []string{"--check", "doctor"} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Fatalf("help missing %q: %q", want, stdout.String())
+			}
+		}
+	})
+}

@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mikomiel/unifi-agent-mcp/internal/cli"
 	"github.com/mikomiel/unifi-agent-mcp/internal/runtime"
 	"github.com/mikomiel/unifi-agent-mcp/internal/tools"
 	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
@@ -44,6 +46,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.Writer, notify func(string) bool) int {
+	if handled, code := dispatchSubcommand(ctx, args, env, stdout, stderr); handled {
+		return code
+	}
+
 	flags, helpText, err := parseCLI(args)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err.Error())
@@ -68,6 +74,13 @@ func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.
 		return 2
 	}
 	defer cfg.close()
+
+	if flags.check {
+		if _, werr := fmt.Fprintln(stdout, "ok"); werr != nil {
+			return 1
+		}
+		return 0
+	}
 
 	readServer, fullServer, err := buildServers(cfg, stderr)
 	if err != nil {
@@ -103,6 +116,78 @@ func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.
 		return 1
 	}
 	return 0
+}
+
+func dispatchSubcommand(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.Writer) (bool, int) {
+	if len(args) == 0 {
+		return false, 0
+	}
+	switch args[0] {
+	case "doctor":
+		dflags, helpText, showHelp, err := cli.ParseDoctorFlags(binaryName, args[1:], true)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "doctor: %s\n", err.Error())
+			return true, 2
+		}
+		if showHelp {
+			if _, werr := io.WriteString(stdout, helpText); werr != nil {
+				return true, 1
+			}
+			return true, 0
+		}
+		cfgFlags := cliFlags{
+			unsafeDirectWrites:   dflags.UnsafeDirectWrites,
+			unsafeDirectUnscoped: dflags.UnsafeDirectUnscoped,
+		}
+		code := cli.RunServerDoctor(ctx, cli.ServerDoctorOptions{
+			LoadConfig: func() (cli.ServerDoctorTarget, func(), error) {
+				cfg, err := loadConfig(cfgFlags, env)
+				if err != nil {
+					return cli.ServerDoctorTarget{}, nil, err
+				}
+				target := cli.ServerDoctorTarget{
+					BaseURL: cfg.baseURL,
+					CertPEM: cfg.certPEM,
+					ReadAPI: cfg.readAPI,
+					Scope:   cfg.scope,
+				}
+				if cfg.broker != nil {
+					target.Broker = cfg.broker
+				}
+				return target, cfg.close, nil
+			},
+			HasScopeEnv:  strings.TrimSpace(runtime.EnvGet(env, "UNIFI_FIREWALL_SCOPE_FILE")) != "",
+			HasBrokerEnv: strings.TrimSpace(runtime.EnvGet(env, "UNIFI_BROKER_URL")) != "",
+			JSON:         dflags.JSON,
+			Stdout:       stdout,
+			Stderr:       stderr,
+		})
+		return true, code
+	case "pin-cert":
+		code := cli.RunPinCert(ctx, cli.PinCertOptions{
+			Args:   args[1:],
+			Stdin:  os.Stdin,
+			Stdout: stdout,
+			Stderr: stderr,
+		})
+		return true, code
+	case "init-scope":
+		code := cli.RunInitScope(ctx, cli.InitScopeOptions{
+			Args: args[1:],
+			LoadClient: func() (cli.ControllerAPI, func(), error) {
+				client, _, _, _, err := loadReadClientFromEnv(env)
+				if err != nil {
+					return nil, nil, err
+				}
+				return client, client.CloseIdleConnections, nil
+			},
+			Stdout: stdout,
+			Stderr: stderr,
+		})
+		return true, code
+	default:
+		return false, 0
+	}
 }
 
 func buildServers(cfg loadedConfig, stderr io.Writer) (*mcp.Server, *mcp.Server, error) {
