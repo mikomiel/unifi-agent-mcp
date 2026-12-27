@@ -372,6 +372,39 @@ func TestParseRequestResultRejections(t *testing.T) {
 	}
 }
 
+func TestBrokerRefusedBatchResultOmitsObservedIDs(t *testing.T) {
+	refused, err := broker.ParseRequestResult(map[string]any{
+		"state": "refused",
+		"code":  "UNIFI_POLICY_CHANGED",
+	}, false)
+	if err != nil {
+		t.Fatalf("ParseRequestResult refused batch failed: %v", err)
+	}
+	encoded, err := json.Marshal(refused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `{"state":"refused","code":"UNIFI_POLICY_CHANGED"}` {
+		t.Fatalf("refused batch JSON = %s, want observed IDs omitted", encoded)
+	}
+
+	single, err := broker.ParseRequestResult(map[string]any{
+		"state":              "refused",
+		"code":               "UNIFI_POLICY_CHANGED",
+		"observed_policy_id": nil,
+	}, false)
+	if err != nil {
+		t.Fatalf("ParseRequestResult single refused failed: %v", err)
+	}
+	singleEncoded, err := json.Marshal(single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(singleEncoded), `"observed_policy_id":null`) || !strings.Contains(string(singleEncoded), `"observed_list_id":null`) {
+		t.Fatalf("single-op refused JSON changed: %s", singleEncoded)
+	}
+}
+
 func FuzzParseBatchResult(f *testing.F) {
 	const marker = "FUZZ_RESULT_MARKER_4321"
 	f.Add([]byte(`{"state":"succeeded","code":"UNIFI_VERIFIED","batch":{"created_policy_ids":[],"updated_policy_ids":[],"deleted_policy_ids":[],"reorder_status":"skipped_already_matched","steps_total":1,"steps_attempted":1,"steps_verified":1,"failed_step_index":null,"steps":[{"index":0,"op":"update","policy_id":"` + batchTestPol1 + `","status":"verified"}]}}`))

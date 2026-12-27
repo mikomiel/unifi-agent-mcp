@@ -106,9 +106,11 @@ type RequestResult struct {
 	ObservedPolicyID *string      `json:"observed_policy_id"`
 	ObservedListID   *string      `json:"observed_list_id"`
 	Batch            *BatchResult `json:"batch,omitempty"`
+	omitObservedIDs  bool
 }
 
-// MarshalJSON preserves single-op JSON unchanged and omits observed_*_id fields for batch results.
+// MarshalJSON preserves single-op JSON unchanged and omits observed_*_id fields for batch results
+// (including batch-less refused policy_batch responses from privilege-broker).
 func (r RequestResult) MarshalJSON() ([]byte, error) {
 	if r.Batch != nil {
 		return json.Marshal(struct {
@@ -119,6 +121,15 @@ func (r RequestResult) MarshalJSON() ([]byte, error) {
 			State: r.State,
 			Code:  r.Code,
 			Batch: r.Batch,
+		}, json.Deterministic(true))
+	}
+	if r.omitObservedIDs {
+		return json.Marshal(struct {
+			State *string `json:"state"`
+			Code  *string `json:"code"`
+		}{
+			State: r.State,
+			Code:  r.Code,
 		}, json.Deterministic(true))
 	}
 	return json.Marshal(struct {
@@ -643,11 +654,14 @@ func parseRequestResult(raw any, allowSummary bool) (*RequestResult, error) {
 			Batch: batch,
 		}, nil
 	}
+	_, hasPol := obj["observed_policy_id"]
+	_, hasList := obj["observed_list_id"]
 	return &RequestResult{
 		State:            optionalString(obj["state"]),
 		Code:             optionalString(obj["code"]),
 		ObservedPolicyID: optionalString(obj["observed_policy_id"]),
 		ObservedListID:   optionalString(obj["observed_list_id"]),
+		omitObservedIDs:  !hasPol && !hasList,
 	}, nil
 }
 
