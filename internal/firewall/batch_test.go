@@ -237,11 +237,19 @@ func TestBatchPreflightRefusals(t *testing.T) {
 	})
 
 	t.Run("out-of-scope zone pair", func(t *testing.T) {
-		const outOfScopeZone = "00000000-0000-4000-8000-000000000099"
 		api := newBatchFakeAPI()
+		outOfScopeRule := sampleRuleBody("Out of scope")
+		outOfScopeRule["destination"] = map[string]any{"zoneId": testOthZone}
+
+		unscoped := firewall.NewController(api, nil, policy.ScopeOptions{Unscoped: true})
+		if _, err := unscoped.BatchPreview(t.Context(), testSite, testSrcZone, testOthZone,
+			[]firewall.BatchStepInput{{Op: policy.OpCreate, ClientRef: "ref:a", Rule: outOfScopeRule}}, nil, "unscoped positive control"); err != nil {
+			t.Fatalf("unscoped preview out-of-scope = %v, want nil", err)
+		}
+
 		ctrl := firewall.NewController(api, testScope(true, nil), policy.ScopeOptions{})
-		_, err := ctrl.BatchPreview(t.Context(), testSite, testSrcZone, outOfScopeZone,
-			[]firewall.BatchStepInput{{Op: policy.OpCreate, ClientRef: "ref:a", Rule: sampleRuleBody("Out of scope")}}, nil, "out of scope")
+		_, err := ctrl.BatchPreview(t.Context(), testSite, testSrcZone, testOthZone,
+			[]firewall.BatchStepInput{{Op: policy.OpCreate, ClientRef: "ref:a", Rule: outOfScopeRule}}, nil, "out of scope")
 		if unifi.CodeOf(err) != unifi.CodeTargetRefused || len(api.base.writes) != 0 {
 			t.Fatalf("preview out-of-scope = (err=%v, writes=%d)", err, len(api.base.writes))
 		}
@@ -250,7 +258,8 @@ func TestBatchPreflightRefusals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prop.Target.DestinationZone = outOfScopeZone
+		prop.Target.DestinationZone = testOthZone
+		prop.Steps[0].After["destination"] = map[string]any{"zoneId": testOthZone}
 		out := firewall.Execute(t.Context(), ctrl, prop, 1060, now)
 		if out.State != "refused" || out.Code != unifi.CodeTargetRefused || len(api.base.writes) != 0 {
 			t.Fatalf("recheck out-of-scope = (%+v, writes=%d)", out, len(api.base.writes))

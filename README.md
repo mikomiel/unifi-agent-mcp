@@ -6,7 +6,7 @@ Starts read-only by default, with opt-in passkey 2FA approvals via [privilege-br
 | Mode | Tools | Credential in MCP | Best For | Approval |
 | --- | --- | --- | --- | --- |
 | **Mode 1: Read-Only** *(default)* | 9 diagnostic | Viewer API key | Safe inspection, audits, tracing | None needed (no write tools) |
-| **Mode 2: Passkey 2FA** *(recommended for writes)* | 19 (9 read + 10 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.4.0+` (`policy_batch` and `unifi_firewall_list_requests` require `0.12.0+`) |
+| **Mode 2: Passkey 2FA** *(recommended for writes)* | 19 (9 read + 10 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.12.0+` (`0.4.0+` only with earlier single-operation releases) |
 | **Mode 3: Unsafe Direct ("YOLO")** *(not recommended)* | 17 (9 read + 8 `*_direct`) | Site Admin write key | Disposable labs / single-operator opt-in | None (double opt-in + hard blocks + audit log) |
 
 ## Quick Start (30 seconds)

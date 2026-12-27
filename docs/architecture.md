@@ -37,7 +37,7 @@ When `UNIFI_FIREWALL_SCOPE_FILE` is unset and `--unsafe-direct-writes` is not pa
 
 ### Mode 2: Passkey 2FA via `privilege-broker` (Recommended for Writes)
 
-Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes all 19 tools (9 read-only diagnostic + 10 approval proposal/status/list tools incl. `unifi_firewall_batch_request` and `unifi_firewall_list_requests`), backed by [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.12.0` or later (`0.4.0+` for single-operation tools only; `policy_batch` and `GET /v1/unifi/requests` require `0.12.0+`). Two distinct OS accounts hold non-overlapping credentials:
+Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes all 19 tools (9 read-only diagnostic + 10 approval proposal/status/list tools incl. `unifi_firewall_batch_request` and `unifi_firewall_list_requests`), backed by [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.12.0` or later (`0.4.0+` only with earlier single-operation releases; `unifi-firewall-executor` `1.1.0+`, `policy_batch`, and `GET /v1/unifi/requests` require `0.12.0+`). Two distinct OS accounts hold non-overlapping credentials:
 
 - **`unifi-firewall-mcp`** (requester process):
   - Holds only the read-only **Viewer** API key (`UNIFI_NETWORK_API_KEY` or `UNIFI_NETWORK_API_KEY_FILE`) and its requester mTLS client cert/key.
