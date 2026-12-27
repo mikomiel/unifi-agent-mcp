@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v1.0.1...v1.1.0) (2026-12-27)
+
+
+### Features
+
+* **firewall:** implement single-zone-pair policy_batch across Mode 2 and Mode 3 ([#94](https://github.com/mikomiel/unifi-agent-mcp/issues/94)) ([48f4135](https://github.com/mikomiel/unifi-agent-mcp/commit/48f413588d5d255ae0463ec2e3574829c35fc666))
+* **mcp:** add typed write schemas, mode-aware instructions, titles, and prompts ([#103](https://github.com/mikomiel/unifi-agent-mcp/issues/103)) ([4448f65](https://github.com/mikomiel/unifi-agent-mcp/commit/4448f650c83cee660aa18c8068e4227b4eb30700)), refs [#96](https://github.com/mikomiel/unifi-agent-mcp/issues/96)
+
 ## [1.0.1](https://github.com/mikomiel/unifi-agent-mcp/compare/v1.0.0...v1.0.1) (2026-12-26)
 
 
