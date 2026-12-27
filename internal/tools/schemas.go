@@ -17,7 +17,7 @@ func actionSchema(allowNull bool) map[string]any {
 		},
 		"allowReturnTraffic": map[string]any{
 			"type":        "boolean",
-			"description": "Required when type is ALLOW; omit for BLOCK/REJECT.",
+			"description": "For ALLOW.",
 		},
 	}, []string{"type"})
 	if allowNull {
@@ -118,7 +118,7 @@ func scheduleSchema() map[string]any {
 				},
 			},
 		},
-		"description": "Dates YYYY-MM-DD; timeFilter {startTime,stopTime} HH:MM (nullable on EVERY_WEEK/CUSTOM).",
+		"description": "YYYY-MM-DD; HH:MM.",
 	}
 }
 
@@ -176,13 +176,13 @@ func policyTrafficFilterSchema(isSource bool) map[string]any {
 		"additionalProperties": false,
 		"required":             []string{"type"},
 		"properties":           props,
-		"description":          "Set type and matching *Filter object; portFilter may pair with IP/network/MAC/VPN filters.",
+		"description":          "type + matching *Filter.",
 	}
 }
 
 func policySideSchema(isSource bool) map[string]any {
 	return objectSchema(map[string]any{
-		"zoneId":        stringIDProp("Firewall zone UUID."),
+		"zoneId":        stringIDProp("Zone UUID."),
 		"trafficFilter": policyTrafficFilterSchema(isSource),
 	}, []string{"zoneId"})
 }
@@ -192,7 +192,7 @@ func policyCreateRuleSchema(description string) map[string]any {
 		"name":                  map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 		"description":           map[string]any{"type": []string{"string", "null"}, "maxLength": 512},
 		"loggingEnabled":        map[string]any{"type": "boolean"},
-		"reportFlowEnabled":     nullableBoolProp("Optional flow reporting flag; controllers default omitted/cleared to true."),
+		"reportFlowEnabled":     nullableBoolProp("Default true."),
 		"action":                actionSchema(false),
 		"source":                policySideSchema(true),
 		"destination":           policySideSchema(false),
@@ -211,7 +211,7 @@ func policyEditSchema(description string) map[string]any {
 		"description":              map[string]any{"type": []string{"string", "null"}, "maxLength": 512},
 		"enabled":                  map[string]any{"type": []string{"boolean", "null"}},
 		"loggingEnabled":           map[string]any{"type": []string{"boolean", "null"}},
-		"reportFlowEnabled":        nullableBoolProp("Set false to disable; omitted/cleared defaults to true."),
+		"reportFlowEnabled":        nullableBoolProp("Default true."),
 		"action":                   actionSchema(true),
 		"ipProtocolScope":          ipProtocolScopeSchema(true),
 		"connectionStateFilter":    connectionStateFilterSchema(),
@@ -233,7 +233,7 @@ func policyEditSchema(description string) map[string]any {
 					"reportFlowEnabled",
 				},
 			},
-			"description": "Fields to clear (disjoint from replaced fields).",
+			"description": "Fields to clear.",
 		},
 	}, nil)
 	s["description"] = description
@@ -260,7 +260,7 @@ func trafficListBodySchema(description string) map[string]any {
 				"start": map[string]any{"type": []string{"integer", "string"}},
 				"stop":  map[string]any{"type": []string{"integer", "string"}},
 			}, []string{"type"}),
-			"description": "1-2000 list items; IPV6_ADDRESSES forbids IP_ADDRESS_RANGE.",
+			"description": "No v6 range.",
 		},
 	}, []string{"name", "type", "items"})
 	s["description"] = description

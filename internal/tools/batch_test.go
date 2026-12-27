@@ -21,11 +21,11 @@ import (
 
 func TestBatchToolCountsAndExecution(t *testing.T) {
 	impl := &mcp.Implementation{Name: "unifi-agent-mcp", Version: "0.0.0-test"}
-	if got := len(tools.DiagnosticToolNames()) + len(tools.ApprovalToolNames()); got != 19 {
-		t.Fatalf("approval mode tool count = %d, want 19", got)
+	if got := len(tools.DiagnosticToolNames()) + len(tools.ApprovalToolNames()); got != 21 {
+		t.Fatalf("approval mode tool count = %d, want 21", got)
 	}
-	if got := len(tools.DiagnosticToolNames()) + len(tools.DirectToolNames()); got != 17 {
-		t.Fatalf("direct mode tool count = %d, want 17", got)
+	if got := len(tools.DiagnosticToolNames()) + len(tools.DirectToolNames()); got != 19 {
+		t.Fatalf("direct mode tool count = %d, want 19", got)
 	}
 
 	t.Run("Mode 2 batch request success and arg rejections", func(t *testing.T) {

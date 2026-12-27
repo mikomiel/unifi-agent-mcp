@@ -63,11 +63,11 @@ func TestGatewaySSHConfigAndServerWiring(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := listServerToolCount(t, readSrv); got != 9 {
-			t.Fatalf("readSrv tool count = %d, want 9", got)
+		if got := listServerToolCount(t, readSrv); got != 11 {
+			t.Fatalf("readSrv tool count = %d, want 11", got)
 		}
-		if got := listServerToolCount(t, fullSrv); got != 9 {
-			t.Fatalf("fullSrv tool count = %d, want 9", got)
+		if got := listServerToolCount(t, fullSrv); got != 11 {
+			t.Fatalf("fullSrv tool count = %d, want 11", got)
 		}
 	})
 
@@ -85,8 +85,8 @@ func TestGatewaySSHConfigAndServerWiring(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := listServerToolCount(t, fullSrv); got != 16 {
-			t.Fatalf("mode 1 tool count = %d, want 16", got)
+		if got := listServerToolCount(t, fullSrv); got != 18 {
+			t.Fatalf("mode 1 tool count = %d, want 18", got)
 		}
 	})
 
@@ -105,11 +105,11 @@ func TestGatewaySSHConfigAndServerWiring(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := listServerToolCount(t, readSrv); got != 16 {
-			t.Fatalf("bearer readSrv tool count = %d, want 16", got)
+		if got := listServerToolCount(t, readSrv); got != 18 {
+			t.Fatalf("bearer readSrv tool count = %d, want 18", got)
 		}
-		if got := listServerToolCount(t, fullSrv); got != 26 {
-			t.Fatalf("bearer fullSrv tool count = %d, want 26", got)
+		if got := listServerToolCount(t, fullSrv); got != 28 {
+			t.Fatalf("bearer fullSrv tool count = %d, want 28", got)
 		}
 	})
 
@@ -130,8 +130,8 @@ func TestGatewaySSHConfigAndServerWiring(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := listServerToolCount(t, fullSrv); got != 24 {
-			t.Fatalf("mode 3 tool count = %d, want 24", got)
+		if got := listServerToolCount(t, fullSrv); got != 26 {
+			t.Fatalf("mode 3 tool count = %d, want 26", got)
 		}
 	})
 

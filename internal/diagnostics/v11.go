@@ -353,6 +353,64 @@ func applyDeviceStatistics(dst, stats map[string]any) {
 	}
 }
 
+func fetchSiteDeviceHealth(ctx context.Context, api API, curSiteID string, unavailable map[string]struct{}) ([]map[string]any, int, bool, error) {
+	devicesPage, err := optionalPage(ctx, api, sitePath(curSiteID, "devices"), "devices", unavailable)
+	if err != nil {
+		return nil, 0, false, err
+	}
+
+	ids := make([]string, len(devicesPage.Items))
+	for i, rawDev := range devicesPage.Items {
+		if id, ok := textVal(rawDev["id"]); ok {
+			ids[i] = id
+		}
+	}
+
+	details, detailPresent, err := unifi.FetchConcurrent(ctx, ids, unifi.MaxDetailConcurrency, func(ctx context.Context, id string) (map[string]any, error) {
+		if id == "" {
+			return nil, unifi.NewError(unifi.CodeAPIUnsupported, "missing device id")
+		}
+		return api.Get(ctx, sitePath(curSiteID, "devices/"+url.PathEscape(id)), nil)
+	})
+	if err != nil {
+		return nil, 0, false, err
+	}
+
+	stats, statsPresent, err := unifi.FetchConcurrent(ctx, ids, unifi.MaxDetailConcurrency, func(ctx context.Context, id string) (map[string]any, error) {
+		if id == "" {
+			return nil, unifi.NewError(unifi.CodeAPIUnsupported, "missing device id")
+		}
+		return api.Get(ctx, sitePath(curSiteID, "devices/"+url.PathEscape(id)+"/statistics/latest"), nil)
+	})
+	if err != nil {
+		return nil, 0, false, err
+	}
+
+	devices := make([]map[string]any, 0, len(devicesPage.Items))
+	for i, overview := range devicesPage.Items {
+		dev := normalizeDevice(overview)
+		if ports := normalizeDevicePortsWithPoE(overview); len(ports) > 0 {
+			dev["ports"] = ports
+		}
+		if detailPresent[i] {
+			det := normalizeDevice(details[i])
+			maps.Copy(dev, det)
+			if ports := normalizeDevicePortsWithPoE(details[i]); len(ports) > 0 {
+				dev["ports"] = ports
+			}
+		} else {
+			unavailable["device_details"] = struct{}{}
+		}
+		if statsPresent[i] {
+			applyDeviceStatistics(dev, stats[i])
+		} else {
+			unavailable["device_statistics"] = struct{}{}
+		}
+		devices = append(devices, dev)
+	}
+	return devices, len(devicesPage.Items), devicesPage.Truncated, nil
+}
+
 // BuildDeviceHealth returns allowlisted device health, PoE port state, and latest statistics
 // using bounded concurrent detail and statistics fetches.
 func BuildDeviceHealth(ctx context.Context, api API, siteID, state string) (map[string]any, error) {
@@ -384,59 +442,14 @@ func BuildDeviceHealth(ctx context.Context, api API, siteID, state string) (map[
 			continue
 		}
 
-		devicesPage, err := optionalPage(ctx, api, sitePath(curSiteID, "devices"), "devices", unavailable)
+		devices, total, devTrunc, err := fetchSiteDeviceHealth(ctx, api, curSiteID, unavailable)
 		if err != nil {
 			return nil, err
 		}
-		truncated = truncated || devicesPage.Truncated
+		truncated = truncated || devTrunc
 
-		ids := make([]string, len(devicesPage.Items))
-		for i, rawDev := range devicesPage.Items {
-			if id, ok := textVal(rawDev["id"]); ok {
-				ids[i] = id
-			}
-		}
-
-		details, detailPresent, err := unifi.FetchConcurrent(ctx, ids, unifi.MaxDetailConcurrency, func(ctx context.Context, id string) (map[string]any, error) {
-			if id == "" {
-				return nil, unifi.NewError(unifi.CodeAPIUnsupported, "missing device id")
-			}
-			return api.Get(ctx, sitePath(curSiteID, "devices/"+url.PathEscape(id)), nil)
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		stats, statsPresent, err := unifi.FetchConcurrent(ctx, ids, unifi.MaxDetailConcurrency, func(ctx context.Context, id string) (map[string]any, error) {
-			if id == "" {
-				return nil, unifi.NewError(unifi.CodeAPIUnsupported, "missing device id")
-			}
-			return api.Get(ctx, sitePath(curSiteID, "devices/"+url.PathEscape(id)+"/statistics/latest"), nil)
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		filtered := make([]map[string]any, 0, len(devicesPage.Items))
-		for i, overview := range devicesPage.Items {
-			dev := normalizeDevice(overview)
-			if ports := normalizeDevicePortsWithPoE(overview); len(ports) > 0 {
-				dev["ports"] = ports
-			}
-			if detailPresent[i] {
-				det := normalizeDevice(details[i])
-				maps.Copy(dev, det)
-				if ports := normalizeDevicePortsWithPoE(details[i]); len(ports) > 0 {
-					dev["ports"] = ports
-				}
-			} else {
-				unavailable["device_details"] = struct{}{}
-			}
-			if statsPresent[i] {
-				applyDeviceStatistics(dev, stats[i])
-			} else {
-				unavailable["device_statistics"] = struct{}{}
-			}
+		filtered := make([]map[string]any, 0, len(devices))
+		for _, dev := range devices {
 			if normState != "" {
 				got, _ := dev["state"].(string)
 				if !strings.EqualFold(got, normState) {
@@ -448,7 +461,7 @@ func BuildDeviceHealth(ctx context.Context, api API, siteID, state string) (map[
 		sortByNameID(filtered)
 		site["devices"] = filtered
 		site["totals"] = map[string]any{
-			"devices":          len(devicesPage.Items),
+			"devices":          total,
 			"matching_devices": len(filtered),
 		}
 		sites = append(sites, site)
@@ -846,6 +859,202 @@ func newAuditFinding(severity, code, siteID, objectID, summary string) map[strin
 	}
 }
 
+type firewallAuditResult struct {
+	findings  []map[string]any
+	policies  []map[string]any
+	totals    map[string]any
+	truncated bool
+}
+
+func auditSiteFirewall(ctx context.Context, api API, curSiteID string, unavailable map[string]struct{}) (firewallAuditResult, error) {
+	siteUnavailable := map[string]struct{}{}
+	zonesPage, err := optionalPage(ctx, api, sitePath(curSiteID, "firewall/zones"), "firewall_zones", siteUnavailable)
+	if err != nil {
+		return firewallAuditResult{}, err
+	}
+	policiesPage, err := api.GetAll(ctx, sitePath(curSiteID, "firewall/policies"), nil)
+	if err != nil {
+		return firewallAuditResult{}, err
+	}
+	listsPage, err := optionalPage(ctx, api, sitePath(curSiteID, "traffic-matching-lists"), "traffic_matching_lists", siteUnavailable)
+	if err != nil {
+		return firewallAuditResult{}, err
+	}
+	aclPage, err := optionalPage(ctx, api, sitePath(curSiteID, "acl-rules"), "acl_rules", siteUnavailable)
+	if err != nil {
+		return firewallAuditResult{}, err
+	}
+	maps.Copy(unavailable, siteUnavailable)
+
+	_, listsUnavail := siteUnavailable["traffic_matching_lists"]
+	_, zoneList := indexZones(zonesPage.Items)
+	listsByID, listSlice, listsItemTrunc := indexTrafficLists(listsPage.Items)
+	knownListIDs := make(map[string]struct{}, len(listsByID))
+	for id := range listsByID {
+		knownListIDs[strings.ToLower(id)] = struct{}{}
+	}
+	listsTrunc := listsPage.Truncated || listsItemTrunc
+	polTrunc := policiesPage.Truncated
+
+	type polEntry struct {
+		id   string
+		name string
+	}
+	nameGroups := map[string][]polEntry{}
+	referencedListIDs := map[string]struct{}{}
+	findings := make([]map[string]any, 0)
+	policies := make([]map[string]any, 0, len(policiesPage.Items))
+
+	for _, rawPol := range policiesPage.Items {
+		pol := normalizePolicy(rawPol)
+		policies = append(policies, pol)
+		if tr, ok := pol["truncated"].(bool); ok && tr {
+			polTrunc = true
+		}
+		polID, _ := pol["id"].(string)
+		polName, _ := pol["name"].(string)
+		userDefined := isUserDefinedPolicy(pol)
+		enabled, hasEnabled := pol["enabled"].(bool)
+		actionType := policyActionType(pol)
+
+		if trimmed := strings.ToLower(strings.TrimSpace(polName)); trimmed != "" {
+			nameGroups[trimmed] = append(nameGroups[trimmed], polEntry{id: polID, name: polName})
+		}
+
+		if userDefined {
+			if hasEnabled && !enabled {
+				summary := "user-defined policy is disabled"
+				if polName != "" {
+					summary = fmt.Sprintf("user-defined policy %q is disabled", polName)
+				}
+				findings = append(findings, newAuditFinding("info", "DISABLED_POLICY", curSiteID, polID, summary))
+			}
+			if hasEnabled && enabled && strings.EqualFold(actionType, "ALLOW") {
+				if !hasNonEmptyTrafficFilter(pol, "source") && !hasNonEmptyTrafficFilter(pol, "destination") {
+					summary := "enabled user-defined ALLOW policy has no source or destination traffic filter"
+					if polName != "" {
+						summary = fmt.Sprintf("enabled user-defined ALLOW policy %q has no source or destination traffic filter", polName)
+					}
+					findings = append(findings, newAuditFinding("high", "BROAD_ALLOW_RULE", curSiteID, polID, summary))
+				}
+				if logged, hasLogged := pol["logging_enabled"].(bool); hasLogged && !logged {
+					srcZone := policyZoneID(pol, "source")
+					dstZone := policyZoneID(pol, "destination")
+					sameLocalZone := srcZone != "" && dstZone != "" && strings.EqualFold(srcZone, dstZone)
+					if !sameLocalZone {
+						summary := "enabled user-defined ALLOW policy has logging disabled"
+						if polName != "" {
+							summary = fmt.Sprintf("enabled user-defined ALLOW policy %q has logging disabled", polName)
+						}
+						findings = append(findings, newAuditFinding("warning", "ALLOW_WITHOUT_LOGGING", curSiteID, polID, summary))
+					}
+				}
+			}
+			if badSelectors := findUnsupportedLegacySelectors(rawPol, pol); len(badSelectors) > 0 {
+				summary := "user-defined policy uses selectors outside legacy write profile: " + strings.Join(badSelectors, ", ")
+				findings = append(findings, newAuditFinding("info", "UNSUPPORTED_WRITE_PROFILE", curSiteID, polID, summary))
+			}
+		}
+
+		for _, listKey := range collectPolicyListRefs(rawPol, pol) {
+			referencedListIDs[listKey] = struct{}{}
+			if !listsUnavail && !listsTrunc {
+				if _, exists := knownListIDs[listKey]; !exists {
+					findings = append(findings, newAuditFinding(
+						"high",
+						"DANGLING_TRAFFIC_LIST_REF",
+						curSiteID,
+						polID,
+						fmt.Sprintf("policy references missing traffic matching list %s", listKey),
+					))
+				}
+			}
+		}
+	}
+
+	for normName, entries := range nameGroups {
+		if len(entries) <= 1 {
+			continue
+		}
+		for _, entry := range entries {
+			findings = append(findings, newAuditFinding(
+				"warning",
+				"DUPLICATE_POLICY_NAME",
+				curSiteID,
+				entry.id,
+				fmt.Sprintf("policy shares normalized name %q with %d policies", normName, len(entries)),
+			))
+		}
+	}
+
+	if !polTrunc {
+		for _, list := range listSlice {
+			listID, ok := list["id"].(string)
+			if !ok {
+				continue
+			}
+			if _, used := referencedListIDs[strings.ToLower(listID)]; !used {
+				listName, _ := list["name"].(string)
+				summary := "traffic matching list is not referenced by any firewall policy"
+				if listName != "" {
+					summary = fmt.Sprintf("traffic matching list %q is not referenced by any firewall policy", listName)
+				}
+				findings = append(findings, newAuditFinding("info", "UNREFERENCED_TRAFFIC_LIST", curSiteID, listID, summary))
+			}
+		}
+	}
+
+	return firewallAuditResult{
+		findings: findings,
+		policies: policies,
+		totals: map[string]any{
+			"zones":                  len(zoneList),
+			"policies":               len(policiesPage.Items),
+			"traffic_matching_lists": len(listSlice),
+			"acl_rules":              len(aclPage.Items),
+		},
+		truncated: zonesPage.Truncated || polTrunc || listsTrunc || aclPage.Truncated,
+	}, nil
+}
+
+func sortAuditFindings(findings []map[string]any) {
+	slices.SortStableFunc(findings, func(a, b map[string]any) int {
+		as, _ := a["severity"].(string)
+		bs, _ := b["severity"].(string)
+		if c := cmp.Compare(auditSeverityRank(as), auditSeverityRank(bs)); c != 0 {
+			return c
+		}
+		for _, field := range []string{"code", "site_id", "object_id", "summary"} {
+			av, _ := a[field].(string)
+			bv, _ := b[field].(string)
+			if c := cmp.Compare(av, bv); c != 0 {
+				return c
+			}
+		}
+		return 0
+	})
+}
+
+func summarizeAuditFindings(findings []map[string]any) map[string]any {
+	var highCount, warnCount, infoCount int64
+	for _, f := range findings {
+		switch f["severity"] {
+		case "high":
+			highCount++
+		case "warning":
+			warnCount++
+		case "info":
+			infoCount++
+		}
+	}
+	return map[string]any{
+		"high":    highCount,
+		"warning": warnCount,
+		"info":    infoCount,
+		"total":   int64(len(findings)),
+	}
+}
+
 // BuildAuditFirewall runs a pure read-only static audit over site firewall policies,
 // zones, traffic matching lists, and ACL rule presence.
 // DUPLICATE_POLICY_NAME emits one finding per duplicate policy sharing a trimmed
@@ -877,186 +1086,20 @@ func BuildAuditFirewall(ctx context.Context, api API, siteID string) (map[string
 			continue
 		}
 
-		siteUnavailable := map[string]struct{}{}
-		zonesPage, err := optionalPage(ctx, api, sitePath(curSiteID, "firewall/zones"), "firewall_zones", siteUnavailable)
+		res, err := auditSiteFirewall(ctx, api, curSiteID, unavailable)
 		if err != nil {
 			return nil, err
 		}
-		policiesPage, err := api.GetAll(ctx, sitePath(curSiteID, "firewall/policies"), nil)
-		if err != nil {
-			return nil, err
-		}
-		listsPage, err := optionalPage(ctx, api, sitePath(curSiteID, "traffic-matching-lists"), "traffic_matching_lists", siteUnavailable)
-		if err != nil {
-			return nil, err
-		}
-		aclPage, err := optionalPage(ctx, api, sitePath(curSiteID, "acl-rules"), "acl_rules", siteUnavailable)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(unavailable, siteUnavailable)
-
-		_, listsUnavail := siteUnavailable["traffic_matching_lists"]
-		_, zoneList := indexZones(zonesPage.Items)
-		listsByID, listSlice, listsItemTrunc := indexTrafficLists(listsPage.Items)
-		knownListIDs := make(map[string]struct{}, len(listsByID))
-		for id := range listsByID {
-			knownListIDs[strings.ToLower(id)] = struct{}{}
-		}
-		listsTrunc := listsPage.Truncated || listsItemTrunc
-		polTrunc := policiesPage.Truncated
-
-		type polEntry struct {
-			id   string
-			name string
-		}
-		nameGroups := map[string][]polEntry{}
-		referencedListIDs := map[string]struct{}{}
-
-		for _, rawPol := range policiesPage.Items {
-			pol := normalizePolicy(rawPol)
-			if tr, ok := pol["truncated"].(bool); ok && tr {
-				polTrunc = true
-			}
-			polID, _ := pol["id"].(string)
-			polName, _ := pol["name"].(string)
-			userDefined := isUserDefinedPolicy(pol)
-			enabled, hasEnabled := pol["enabled"].(bool)
-			actionType := policyActionType(pol)
-
-			if trimmed := strings.ToLower(strings.TrimSpace(polName)); trimmed != "" {
-				nameGroups[trimmed] = append(nameGroups[trimmed], polEntry{id: polID, name: polName})
-			}
-
-			if userDefined {
-				if hasEnabled && !enabled {
-					summary := "user-defined policy is disabled"
-					if polName != "" {
-						summary = fmt.Sprintf("user-defined policy %q is disabled", polName)
-					}
-					findings = append(findings, newAuditFinding("info", "DISABLED_POLICY", curSiteID, polID, summary))
-				}
-				if hasEnabled && enabled && strings.EqualFold(actionType, "ALLOW") {
-					if !hasNonEmptyTrafficFilter(pol, "source") && !hasNonEmptyTrafficFilter(pol, "destination") {
-						summary := "enabled user-defined ALLOW policy has no source or destination traffic filter"
-						if polName != "" {
-							summary = fmt.Sprintf("enabled user-defined ALLOW policy %q has no source or destination traffic filter", polName)
-						}
-						findings = append(findings, newAuditFinding("high", "BROAD_ALLOW_RULE", curSiteID, polID, summary))
-					}
-					if logged, hasLogged := pol["logging_enabled"].(bool); hasLogged && !logged {
-						srcZone := policyZoneID(pol, "source")
-						dstZone := policyZoneID(pol, "destination")
-						sameLocalZone := srcZone != "" && dstZone != "" && strings.EqualFold(srcZone, dstZone)
-						if !sameLocalZone {
-							summary := "enabled user-defined ALLOW policy has logging disabled"
-							if polName != "" {
-								summary = fmt.Sprintf("enabled user-defined ALLOW policy %q has logging disabled", polName)
-							}
-							findings = append(findings, newAuditFinding("warning", "ALLOW_WITHOUT_LOGGING", curSiteID, polID, summary))
-						}
-					}
-				}
-				if badSelectors := findUnsupportedLegacySelectors(rawPol, pol); len(badSelectors) > 0 {
-					summary := "user-defined policy uses selectors outside legacy write profile: " + strings.Join(badSelectors, ", ")
-					findings = append(findings, newAuditFinding("info", "UNSUPPORTED_WRITE_PROFILE", curSiteID, polID, summary))
-				}
-			}
-
-			for _, listKey := range collectPolicyListRefs(rawPol, pol) {
-				referencedListIDs[listKey] = struct{}{}
-				if !listsUnavail && !listsTrunc {
-					if _, exists := knownListIDs[listKey]; !exists {
-						findings = append(findings, newAuditFinding(
-							"high",
-							"DANGLING_TRAFFIC_LIST_REF",
-							curSiteID,
-							polID,
-							fmt.Sprintf("policy references missing traffic matching list %s", listKey),
-						))
-					}
-				}
-			}
-		}
-
-		for normName, entries := range nameGroups {
-			if len(entries) <= 1 {
-				continue
-			}
-			for _, entry := range entries {
-				findings = append(findings, newAuditFinding(
-					"warning",
-					"DUPLICATE_POLICY_NAME",
-					curSiteID,
-					entry.id,
-					fmt.Sprintf("policy shares normalized name %q with %d policies", normName, len(entries)),
-				))
-			}
-		}
-
-		if !polTrunc {
-			for _, list := range listSlice {
-				listID, ok := list["id"].(string)
-				if !ok {
-					continue
-				}
-				if _, used := referencedListIDs[strings.ToLower(listID)]; !used {
-					listName, _ := list["name"].(string)
-					summary := "traffic matching list is not referenced by any firewall policy"
-					if listName != "" {
-						summary = fmt.Sprintf("traffic matching list %q is not referenced by any firewall policy", listName)
-					}
-					findings = append(findings, newAuditFinding("info", "UNREFERENCED_TRAFFIC_LIST", curSiteID, listID, summary))
-				}
-			}
-		}
-
-		site["totals"] = map[string]any{
-			"zones":                  len(zoneList),
-			"policies":               len(policiesPage.Items),
-			"traffic_matching_lists": len(listSlice),
-			"acl_rules":              len(aclPage.Items),
-		}
+		findings = append(findings, res.findings...)
+		site["totals"] = res.totals
 		sites = append(sites, site)
-		truncated = truncated || zonesPage.Truncated || polTrunc || listsTrunc || aclPage.Truncated
+		truncated = truncated || res.truncated
 	}
 
-	slices.SortStableFunc(findings, func(a, b map[string]any) int {
-		as, _ := a["severity"].(string)
-		bs, _ := b["severity"].(string)
-		if c := cmp.Compare(auditSeverityRank(as), auditSeverityRank(bs)); c != 0 {
-			return c
-		}
-		for _, field := range []string{"code", "site_id", "object_id", "summary"} {
-			av, _ := a[field].(string)
-			bv, _ := b[field].(string)
-			if c := cmp.Compare(av, bv); c != 0 {
-				return c
-			}
-		}
-		return 0
-	})
-
-	var highCount, warnCount, infoCount int64
-	for _, f := range findings {
-		switch f["severity"] {
-		case "high":
-			highCount++
-		case "warning":
-			warnCount++
-		case "info":
-			infoCount++
-		}
-	}
-
+	sortAuditFindings(findings)
 	result := envelope(info, len(unavailable) > 0 || truncated, unavailable, truncated)
 	result["findings"] = findings
-	result["summary"] = map[string]any{
-		"high":    highCount,
-		"warning": warnCount,
-		"info":    infoCount,
-		"total":   int64(len(findings)),
-	}
+	result["summary"] = summarizeAuditFindings(findings)
 	result["sites"] = sites
 	return result, nil
 }

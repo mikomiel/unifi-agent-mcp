@@ -1,6 +1,7 @@
 package diagnostics
 
 import (
+	"context"
 	"math"
 	"net"
 	"net/netip"
@@ -298,4 +299,72 @@ func aclEndpointMatches(filter any, clientIP netip.Addr, hasIP bool, clientMAC n
 		}
 	}
 	return false
+}
+
+// BuildACLRules lists site switch ACL rules using a strict secret-free allowlist
+// with optional site UUID and enabled filtering.
+func BuildACLRules(ctx context.Context, api API, siteID string, enabled *bool) (map[string]any, error) {
+	normSiteID, err := parseOptionalSiteID(siteID)
+	if err != nil {
+		return nil, err
+	}
+	info, sitesPage, err := sitePages(ctx, api)
+	if err != nil {
+		return nil, err
+	}
+	unavailable := map[string]struct{}{}
+	truncated := sitesPage.Truncated
+	sites := make([]map[string]any, 0, len(sitesPage.Items))
+	totalMatching := 0
+
+	for _, rawSite := range sitesPage.Items {
+		site := normalizeSite(rawSite)
+		curSiteID, ok := site["id"].(string)
+		if !ok {
+			if normSiteID == "" {
+				unavailable["site_without_id"] = struct{}{}
+			}
+			continue
+		}
+		if normSiteID != "" && !strings.EqualFold(curSiteID, normSiteID) {
+			continue
+		}
+
+		aclPage, err := optionalPage(ctx, api, sitePath(curSiteID, "acl-rules"), "acl_rules", unavailable)
+		if err != nil {
+			return nil, err
+		}
+		truncated = truncated || aclPage.Truncated
+
+		matching := make([]map[string]any, 0, len(aclPage.Items))
+		for _, rawRule := range aclPage.Items {
+			rule, tr := normalizeACLRule(rawRule)
+			if tr {
+				truncated = true
+			}
+			if enabled != nil {
+				got, ok := rule["enabled"].(bool)
+				if !ok || got != *enabled {
+					continue
+				}
+			}
+			matching = append(matching, rule)
+		}
+		sortPolicyRefs(matching)
+		site["acl_rules"] = matching
+		site["totals"] = map[string]any{
+			"acl_rules":          len(aclPage.Items),
+			"matching_acl_rules": len(matching),
+		}
+		sites = append(sites, site)
+		totalMatching += len(matching)
+	}
+
+	result := envelope(info, len(unavailable) > 0 || truncated, unavailable, truncated)
+	result["sites"] = sites
+	result["totals"] = map[string]any{
+		"sites":     len(sites),
+		"acl_rules": totalMatching,
+	}
+	return result, nil
 }

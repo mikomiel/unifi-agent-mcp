@@ -25,6 +25,11 @@ var readOnlyPromptNames = []string{
 	"trace-client",
 	"device-health-check",
 	"plan-firewall-change",
+	"audit-gateway",
+	"audit-vpn-isolation",
+	"audit-wifi-and-physical",
+	"audit-iot-segmentation",
+	"plan-mode2-migration",
 }
 
 var approvalPromptNames = []string{
@@ -32,6 +37,11 @@ var approvalPromptNames = []string{
 	"trace-client",
 	"device-health-check",
 	"plan-firewall-change",
+	"audit-gateway",
+	"audit-vpn-isolation",
+	"audit-wifi-and-physical",
+	"audit-iot-segmentation",
+	"plan-mode2-migration",
 	"recover-uncertain-request",
 }
 
@@ -40,6 +50,11 @@ var directPromptNames = []string{
 	"trace-client",
 	"device-health-check",
 	"plan-firewall-change",
+	"audit-gateway",
+	"audit-vpn-isolation",
+	"audit-wifi-and-physical",
+	"audit-iot-segmentation",
+	"plan-mode2-migration",
 }
 
 // ReadOnlyPromptNames returns the Mode 1 prompt names.
@@ -154,7 +169,7 @@ func registerPrompts(server *mcp.Server, mode promptMode) {
 				"1. Call unifi_trace_endpoint(identifier=%q).\n"+
 				"2. Check attachment device, inferred network/zone, and policy_references.\n"+
 				"3. When rule precedence matters, call unifi_firewall_policies with both source_zone_id and destination_zone_id to inspect site.ordering.\n"+
-				"4. State explicitly if partial, truncated, or unavailable_relations affected the trace. Note that per-rule switch ACL inspection is outside the shipped toolset.",
+				"4. State explicitly if partial, truncated, or unavailable_relations affected the trace. Call unifi_acl_rules(site_id=...) if acl_references need full rule details.",
 			identifier,
 			destLine,
 			identifier,
@@ -237,6 +252,200 @@ func registerPrompts(server *mcp.Server, mode promptMode) {
 		}
 		text := buildPlanChangePrompt(mode, goal, siteID)
 		return userPromptResult("Mode-aware firewall change plan.", text), nil
+	})
+
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "audit-gateway",
+		Title:       "Audit UniFi Gateway",
+		Description: "Run a five-category read-only UniFi Gateway security and health audit.",
+		Arguments: []*mcp.PromptArgument{
+			{
+				Name:        "site_id",
+				Title:       "Site ID",
+				Description: "Optional UniFi site UUID to audit.",
+				Required:    false,
+			},
+		},
+	}, func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		siteID, err := promptArg(req, "site_id", false)
+		if err != nil {
+			return nil, err
+		}
+		arg := siteArgHint(siteID)
+		scope := "all sites"
+		if siteID != "" {
+			scope = "site " + siteID
+		}
+		text := fmt.Sprintf(
+			"Run a five-category UniFi Gateway audit for %s:\n"+
+				"1. Call unifi_audit_gateway(%s) and unifi_config_map().\n"+
+				"2. Call unifi_firewall_policies(source_zone_id=..., destination_zone_id=...) for key zone pairs to inspect site.ordering.\n"+
+				"3. Call unifi_wan_vpn_status(%s), unifi_wifi_and_dns(%s), unifi_device_health(%s), and unifi_acl_rules(%s).\n"+
+				"4. If Gateway OS SSH tools are registered (unifi_device_info, unifi_uptime, unifi_memory_storage, unifi_network_interfaces, unifi_routes, unifi_wireguard_tunnels, unifi_key_processes), call them too and cross-check runtime state against controller state.\n"+
+				"5. Summarize findings by category and severity, and state explicitly where partial, truncated, or unavailable_relations limit conclusions.",
+			scope, arg, arg, arg, arg, arg,
+		)
+		return userPromptResult("Five-category UniFi Gateway security and health audit.", text), nil
+	})
+
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "audit-vpn-isolation",
+		Title:       "Audit VPN Isolation",
+		Description: "Audit VPN servers, site-to-site tunnels, and VPN zone firewall ordering and logging.",
+		Arguments: []*mcp.PromptArgument{
+			{
+				Name:        "site_id",
+				Title:       "Site ID",
+				Description: "Optional UniFi site UUID to inspect.",
+				Required:    false,
+			},
+			{
+				Name:        "tunnel_name",
+				Title:       "Tunnel Name",
+				Description: "Optional VPN server or site-to-site tunnel name to focus on.",
+				Required:    false,
+			},
+		},
+	}, func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		siteID, err := promptArg(req, "site_id", false)
+		if err != nil {
+			return nil, err
+		}
+		tunnelName, err := promptArg(req, "tunnel_name", false)
+		if err != nil {
+			return nil, err
+		}
+		arg := siteArgHint(siteID)
+		focus := ""
+		if tunnelName != "" {
+			focus = fmt.Sprintf(" Focus on tunnel %q.", tunnelName)
+		}
+		text := fmt.Sprintf(
+			"Audit UniFi VPN isolation.%s\n"+
+				"1. Call unifi_wan_vpn_status(%s) and unifi_config_map() to list VPN servers, site-to-site tunnels, and VPN zone UUIDs.\n"+
+				"2. Call unifi_firewall_policies with both source_zone_id and destination_zone_id for VPN -> Internal, VPN -> Gateway, and VPN -> VPN to inspect rule ordering, allowReturnTraffic, and logging.\n"+
+				"3. If registered, call unifi_wireguard_tunnels and unifi_routes to verify live peer and route state.\n"+
+				"4. State explicitly if partial, truncated, or unavailable_relations limit conclusions.",
+			focus, arg,
+		)
+		return userPromptResult("Read-only VPN server, tunnel, and zone isolation audit.", text), nil
+	})
+
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "audit-wifi-and-physical",
+		Title:       "Audit Wi-Fi & Physical Health",
+		Description: "Review degraded copper links, PoE draw, CPU/memory/load, AP client distribution, and SSID security.",
+		Arguments: []*mcp.PromptArgument{
+			{
+				Name:        "site_id",
+				Title:       "Site ID",
+				Description: "Optional UniFi site UUID to inspect.",
+				Required:    false,
+			},
+		},
+	}, func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		siteID, err := promptArg(req, "site_id", false)
+		if err != nil {
+			return nil, err
+		}
+		arg := siteArgHint(siteID)
+		text := fmt.Sprintf(
+			"Audit UniFi Wi-Fi and physical device health:\n"+
+				"1. Call unifi_device_health(%s), unifi_wifi_and_dns(%s), unifi_active_clients(), and unifi_audit_gateway(%s).\n"+
+				"2. Review degraded copper links (UP below max speed), PoE power draw, CPU/memory/load, and offline devices.\n"+
+				"3. Summarize client distribution per AP and review SSID security_protocol, client_isolation, and broadcasting_frequencies.\n"+
+				"4. State explicitly if partial, truncated, or unavailable_relations limit the report.",
+			arg, arg, arg,
+		)
+		return userPromptResult("Wi-Fi posture and physical infrastructure health audit.", text), nil
+	})
+
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "audit-iot-segmentation",
+		Title:       "Audit IoT Segmentation",
+		Description: "Evaluate IoT and Guest zone isolation, return traffic, and DNS posture with a mode-aware remediation plan.",
+		Arguments: []*mcp.PromptArgument{
+			{
+				Name:        "site_id",
+				Title:       "Site ID",
+				Description: "Optional UniFi site UUID to inspect.",
+				Required:    false,
+			},
+			{
+				Name:        "iot_zone",
+				Title:       "IoT Zone",
+				Description: "Optional IoT or Guest zone name or UUID to focus on.",
+				Required:    false,
+			},
+		},
+	}, func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		siteID, err := promptArg(req, "site_id", false)
+		if err != nil {
+			return nil, err
+		}
+		iotZone, err := promptArg(req, "iot_zone", false)
+		if err != nil {
+			return nil, err
+		}
+		arg := siteArgHint(siteID)
+		focus := ""
+		if iotZone != "" {
+			focus = fmt.Sprintf(" Focus on zone %q.", iotZone)
+		}
+		remediation := "Mode 1 (Read-Only): no write tools are enabled; output exact manual rule and ordering proposals for the operator."
+		switch mode {
+		case promptModeApproval:
+			remediation = "Mode 2 (Passkey Approval): propose changes via unifi_firewall_batch_request (or single *_request tools) one zone pair at a time, omitting enabled on creates, and track with unifi_firewall_request_status."
+		case promptModeDirect:
+			remediation = "Mode 3 (Unsafe Direct): apply minimal verified changes via *_direct tools (such as unifi_firewall_batch_direct), keeping new rules disabled until ordered and verified."
+		}
+		text := fmt.Sprintf(
+			"Audit IoT and Guest segmentation.%s\n"+
+				"1. Call unifi_config_map(), unifi_audit_gateway(%s), and unifi_wifi_and_dns(%s).\n"+
+				"2. Call unifi_firewall_policies with both source_zone_id and destination_zone_id for IoT/Guest -> Internal, IoT/Guest -> Gateway, and Internal -> IoT/Guest.\n"+
+				"3. Check allowReturnTraffic, DNS policy exposure, client_isolation on guest/hotspot SSIDs, and rule shadowing.\n"+
+				"4. State explicitly if partial, truncated, or unavailable_relations limit conclusions.\n"+
+				"5. Remediation: %s",
+			focus, arg, arg, remediation,
+		)
+		return userPromptResult("IoT/Guest zone segmentation audit and mode-aware plan.", text), nil
+	})
+
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "plan-mode2-migration",
+		Title:       "Plan Mode 2 Scope",
+		Description: "Discover live site, zone, and policy UUIDs for setting up or tightening Mode 2 (privilege-broker) scope.",
+		Arguments: []*mcp.PromptArgument{
+			{
+				Name:        "site_id",
+				Title:       "Site ID",
+				Description: "Optional UniFi site UUID to scope discovery.",
+				Required:    false,
+			},
+		},
+	}, func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		siteID, err := promptArg(req, "site_id", false)
+		if err != nil {
+			return nil, err
+		}
+		arg := siteArgHint(siteID)
+		goal := "Plan a read-only migration from Mode 1 to Mode 2 (privilege-broker)"
+		switch mode {
+		case promptModeApproval:
+			goal = "Review and tighten the active Mode 2 (privilege-broker) scope"
+		case promptModeDirect:
+			goal = "Plan a read-only migration from Mode 3 (direct) to Mode 2 (privilege-broker)"
+		}
+		text := fmt.Sprintf(
+			"%s:\n"+
+				"1. Call unifi_config_map(), unifi_firewall_policies(), unifi_audit_gateway(%s), and unifi_traffic_matching_lists(%s) to discover live site, zone, and policy UUIDs.\n"+
+				"2. Propose a minimal scope configuration listing only approved site IDs and zone pairs.\n"+
+				"3. Exclude Gateway and management zone pairs from mutable scope unless explicitly required and approved by the operator.\n"+
+				"4. Identify critical user-defined policies as candidates for protected_policy_ids (remember SYSTEM_DEFINED and index 2147483647 rules are already hard-blocked).\n"+
+				"5. State explicitly if partial, truncated, or unavailable_relations prevented complete UUID discovery.",
+			goal, arg, arg,
+		)
+		return userPromptResult("Read-only discovery plan for Mode 2 (privilege-broker) scope.", text), nil
 	})
 
 	if mode == promptModeApproval {

@@ -326,7 +326,7 @@ func TestListToolsAndAnnotations(t *testing.T) {
 	}
 }
 
-func TestAllNineDiagnosticToolsSucceed(t *testing.T) {
+func TestAllElevenDiagnosticToolsSucceed(t *testing.T) {
 	session := connectReadOnly(t, tools.Backend{Diagnostics: newStubDiagAPI()})
 	ctx := t.Context()
 
@@ -343,6 +343,8 @@ func TestAllNineDiagnosticToolsSucceed(t *testing.T) {
 		{name: "unifi_wan_vpn_status", args: map[string]any{"site_id": testSite}},
 		{name: "unifi_wifi_and_dns", args: map[string]any{"site_id": testSite}},
 		{name: "unifi_audit_firewall", args: map[string]any{"site_id": testSite}},
+		{name: "unifi_acl_rules", args: map[string]any{"site_id": testSite, "enabled": true}},
+		{name: "unifi_audit_gateway", args: map[string]any{"site_id": testSite}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

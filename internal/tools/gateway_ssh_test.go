@@ -78,7 +78,7 @@ func TestGatewaySSHToolsRegistrationAcrossModes(t *testing.T) {
 			makeSrv: func(g gatewayssh.Inspector) (*mcp.Server, error) {
 				return tools.NewReadOnlyServer(impl, tools.Backend{Diagnostics: newStubDiagAPI(), GatewaySSH: g}), nil
 			},
-			baseCount: 9,
+			baseCount: 11,
 			baseInst:  tools.ReadOnlyInstructions,
 		},
 		{
@@ -86,7 +86,7 @@ func TestGatewaySSHToolsRegistrationAcrossModes(t *testing.T) {
 			makeSrv: func(g gatewayssh.Inspector) (*mcp.Server, error) {
 				return tools.NewApprovalServer(impl, tools.Backend{Diagnostics: newStubDiagAPI(), Controller: ctrl, Broker: brk, GatewaySSH: g})
 			},
-			baseCount: 19,
+			baseCount: 21,
 			baseInst:  tools.ApprovalInstructions,
 		},
 		{
@@ -94,7 +94,7 @@ func TestGatewaySSHToolsRegistrationAcrossModes(t *testing.T) {
 			makeSrv: func(g gatewayssh.Inspector) (*mcp.Server, error) {
 				return tools.NewDirectServer(impl, tools.Backend{Diagnostics: newStubDiagAPI(), Controller: ctrl, GatewaySSH: g})
 			},
-			baseCount: 17,
+			baseCount: 19,
 			baseInst:  tools.DirectInstructions,
 		},
 	}
