@@ -6,10 +6,19 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/mikomiel/unifi-agent-mcp/internal/cli"
 	"github.com/mikomiel/unifi-agent-mcp/internal/runtime"
+	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
 )
+
+func validateCheckConfig(cfg loadedConfig) error {
+	if err := cli.ValidatePinnedCert(cfg.certPEM, time.Now().UTC()); err != nil {
+		return runtime.NewConfigError(unifi.CodeTLSFailed, "UNIFI_NETWORK_PINNED_CERT_FILE", err.Error())
+	}
+	return nil
+}
 
 func dispatchSubcommand(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.Writer) (bool, int) {
 	if len(args) == 0 {

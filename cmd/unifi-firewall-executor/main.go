@@ -133,6 +133,10 @@ func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.
 	defer cfg.brkClient.CloseIdleConnections()
 
 	if flags.check {
+		if err := cli.ValidatePinnedCert(cfg.certPEM, time.Now().UTC()); err != nil {
+			_, _ = fmt.Fprintln(stderr, runtime.NewConfigError(unifi.CodeTLSFailed, "UNIFI_NETWORK_PINNED_CERT_FILE", err.Error()).Error())
+			return 2
+		}
 		if _, werr := fmt.Fprintln(stdout, "ok"); werr != nil {
 			return 1
 		}

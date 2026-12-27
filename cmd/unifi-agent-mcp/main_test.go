@@ -945,6 +945,47 @@ func TestCheckFlagOfflineAndSubcommandRejection(t *testing.T) {
 			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
 	})
+
+	t.Run("expired and not-yet-valid pinned certs exit 2", func(t *testing.T) {
+		now := time.Now().UTC()
+		cases := []struct {
+			name      string
+			notBefore time.Time
+			notAfter  time.Time
+		}{
+			{"expired", now.Add(-48 * time.Hour), now.Add(-24 * time.Hour)},
+			{"not yet valid", now.Add(24 * time.Hour), now.Add(48 * time.Hour)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tmpl := &x509.Certificate{
+					SerialNumber:          big.NewInt(1),
+					Subject:               pkix.Name{CommonName: "controller.example.test"},
+					NotBefore:             tc.notBefore,
+					NotAfter:              tc.notAfter,
+					KeyUsage:              x509.KeyUsageDigitalSignature,
+					BasicConstraintsValid: true,
+				}
+				der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				certPath := filepath.Join(t.TempDir(), "pin.pem")
+				writeTestFile(t, certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+
+				env := cloneEnv(validReadOnly, map[string]string{"UNIFI_NETWORK_PINNED_CERT_FILE": certPath})
+				var stdout, stderr bytes.Buffer
+				code := run(context.Background(), []string{"--check"}, mapEnv(env), &stdout, &stderr, nil)
+				if code != 2 || stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), unifi.CodeTLSFailed+": UNIFI_NETWORK_PINNED_CERT_FILE:") {
+					t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+				}
+			})
+		}
+	})
 }
 
 func TestSubcommandDispatch(t *testing.T) {

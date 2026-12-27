@@ -406,6 +406,16 @@ func ParseSingleLeafCertPEM(rawPEM string) (*x509.Certificate, error) {
 	return cert, nil
 }
 
+// ValidatePinnedCert validates an optional pinned leaf certificate PEM against now,
+// returning an error if the PEM is malformed, not yet valid, or expired.
+func ValidatePinnedCert(certPEM string, now time.Time) error {
+	chk := checkPinFile(certPEM, now)
+	if chk.Status == StatusFail {
+		return errors.New(chk.Detail)
+	}
+	return nil
+}
+
 func checkPinFile(certPEM string, now time.Time) Check {
 	if strings.TrimSpace(certPEM) == "" {
 		return Check{

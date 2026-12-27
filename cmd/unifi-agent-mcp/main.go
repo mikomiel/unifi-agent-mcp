@@ -75,6 +75,10 @@ func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.
 	defer cfg.close()
 
 	if flags.check {
+		if err := validateCheckConfig(cfg); err != nil {
+			_, _ = fmt.Fprintln(stderr, err.Error())
+			return 2
+		}
 		if _, werr := fmt.Fprintln(stdout, "ok"); werr != nil {
 			return 1
 		}
