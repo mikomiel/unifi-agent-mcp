@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mikomiel/unifi-agent-mcp/internal/gatewayssh"
 	"github.com/mikomiel/unifi-agent-mcp/internal/runtime"
 	"github.com/mikomiel/unifi-agent-mcp/internal/tools"
 	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
@@ -111,10 +112,15 @@ func buildServers(cfg loadedConfig, stderr io.Writer) (*mcp.Server, *mcp.Server,
 		Name:    binaryName,
 		Version: runtime.Version(version),
 	}
+	var gatewaySSH gatewayssh.Inspector
+	if cfg.gatewaySSH != nil {
+		gatewaySSH = cfg.gatewaySSH
+	}
 	backend := tools.Backend{
 		Diagnostics: cfg.readAPI,
 		Controller:  cfg.ctrl,
 		Broker:      cfg.broker,
+		GatewaySSH:  gatewaySSH,
 		Stderr:      stderr,
 		Log:         log,
 	}
@@ -132,6 +138,7 @@ func buildServers(cfg loadedConfig, stderr io.Writer) (*mcp.Server, *mcp.Server,
 	case modeApprovalBearer:
 		readServer := tools.NewReadOnlyServer(impl, tools.Backend{
 			Diagnostics: cfg.readAPI,
+			GatewaySSH:  gatewaySSH,
 			Stderr:      stderr,
 			Log:         log,
 		})
