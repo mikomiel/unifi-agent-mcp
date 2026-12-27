@@ -1,6 +1,6 @@
 # MCP Client Setup Guide
 
-Copy-paste setup snippets for connecting common MCP clients to `unifi-agent-mcp`. All examples use synthetic hosts (`controller.example.test`) and placeholder file paths — replace them with your controller URL and a read-only **Viewer** API key.
+Copy-paste setup snippets for connecting common MCP clients to `unifi-agent-mcp`. All examples use synthetic hosts (`controller.example.test`) and placeholder file paths — replace them with your controller URL and a read-only **Viewer** API key. For interactive, agent-guided setup across clients and deployment modes, see [agent-setup.md](agent-setup.md).
 
 ## Prerequisites
 
