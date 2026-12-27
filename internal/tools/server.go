@@ -21,6 +21,7 @@ import (
 	"github.com/mikomiel/unifi-agent-mcp/internal/broker"
 	"github.com/mikomiel/unifi-agent-mcp/internal/diagnostics"
 	"github.com/mikomiel/unifi-agent-mcp/internal/firewall"
+	"github.com/mikomiel/unifi-agent-mcp/internal/gatewayssh"
 	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
 	"github.com/mikomiel/unifi-agent-mcp/internal/unifi"
 )
@@ -42,6 +43,7 @@ type Backend struct {
 	Diagnostics diagnostics.API
 	Controller  *firewall.Controller
 	Broker      *broker.Client
+	GatewaySSH  gatewayssh.Inspector
 	Stderr      io.Writer
 	Log         *slog.Logger
 	Now         func() time.Time
@@ -68,13 +70,14 @@ func (b Backend) now() time.Time {
 // NewReadOnlyServer returns an MCP server exposing only the 9 read-only diagnostic tools.
 func NewReadOnlyServer(impl *mcp.Implementation, backend Backend) *mcp.Server {
 	server := mcp.NewServer(impl, &mcp.ServerOptions{
-		Instructions: ReadOnlyInstructions,
+		Instructions: instructionsWithGatewaySSH(ReadOnlyInstructions, backend),
 		Capabilities: &mcp.ServerCapabilities{
 			Tools:   &mcp.ToolCapabilities{},
 			Prompts: &mcp.PromptCapabilities{},
 		},
 	})
 	registerDiagnosticTools(server, backend)
+	registerGatewaySSHTools(server, backend)
 	registerPrompts(server, promptModeReadOnly)
 	return server
 }

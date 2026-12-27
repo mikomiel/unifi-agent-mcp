@@ -223,6 +223,7 @@ func loadConfig(env runtime.Env) (executorConfig, error) {
 	if err != nil {
 		return executorConfig{}, err
 	}
+	brokerCfg.ComponentVersion = "unifi-executor/" + runtime.Version(version)
 	certPEM, err := loadPinnedCert(env)
 	if err != nil {
 		return executorConfig{}, err
