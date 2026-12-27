@@ -21,6 +21,8 @@ var diagnosticToolNames = []string{
 	"unifi_wan_vpn_status",
 	"unifi_wifi_and_dns",
 	"unifi_audit_firewall",
+	"unifi_acl_rules",
+	"unifi_audit_gateway",
 }
 
 // DiagnosticToolNames returns the curated read-only diagnostic tool names.
@@ -345,5 +347,63 @@ func registerDiagnosticTools(server *mcp.Server, backend Backend) {
 			return nil, err
 		}
 		return diagnostics.BuildAuditFirewall(ctx, api, siteID)
+	})
+
+	registerTool(server, &mcp.Tool{
+		Name:        "unifi_acl_rules",
+		Title:       "UniFi Switch ACL Rules",
+		Description: "List secret-free switch ACL rules with optional site and enabled filters.",
+		InputSchema: objectSchema(map[string]any{
+			"site_id": nullableStringProp("Optional site UUID filter."),
+			"enabled": nullableBoolProp("Optional enabled filter."),
+		}, nil),
+		Annotations: readOnlyAnnotations(),
+	}, backend, func(ctx context.Context, raw []byte) (any, error) {
+		var args struct {
+			SiteID  jsontext.Value `json:"site_id"`
+			Enabled jsontext.Value `json:"enabled"`
+		}
+		if err := decodeArgs(raw, &args); err != nil {
+			return nil, err
+		}
+		siteID, err := decodeOptionalStringArg(args.SiteID)
+		if err != nil {
+			return nil, err
+		}
+		enabled, err := decodeOptionalBoolArg(args.Enabled)
+		if err != nil {
+			return nil, err
+		}
+		api, err := requireDiagnostics(backend)
+		if err != nil {
+			return nil, err
+		}
+		return diagnostics.BuildACLRules(ctx, api, siteID, enabled)
+	})
+
+	registerTool(server, &mcp.Tool{
+		Name:        "unifi_audit_gateway",
+		Title:       "Audit UniFi Gateway",
+		Description: "Run a composite read-only UniFi Gateway security and health audit.",
+		InputSchema: objectSchema(map[string]any{
+			"site_id": nullableStringProp("Optional site UUID filter."),
+		}, nil),
+		Annotations: readOnlyAnnotations(),
+	}, backend, func(ctx context.Context, raw []byte) (any, error) {
+		var args struct {
+			SiteID jsontext.Value `json:"site_id"`
+		}
+		if err := decodeArgs(raw, &args); err != nil {
+			return nil, err
+		}
+		siteID, err := decodeOptionalStringArg(args.SiteID)
+		if err != nil {
+			return nil, err
+		}
+		api, err := requireDiagnostics(backend)
+		if err != nil {
+			return nil, err
+		}
+		return diagnostics.BuildGatewayAudit(ctx, api, siteID)
 	})
 }

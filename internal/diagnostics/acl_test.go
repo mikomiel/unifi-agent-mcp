@@ -556,3 +556,170 @@ func TestNormalizeACLRulePreservesPortFilterAndStripsSecrets(t *testing.T) {
 		t.Fatalf("array portFilter not preserved: %+v", dst["portFilter"])
 	}
 }
+
+func TestBuildACLRulesFilteringSortingAllowlistAndDegradation(t *testing.T) {
+	ctx := t.Context()
+	otherSite := "00000000-0000-4000-8000-000000000002"
+	base := "/v1/sites/" + aclTestSite
+	otherBase := "/v1/sites/" + otherSite
+
+	newMultiAPI := func() *fakeACLAPI {
+		api := newFakeACLAPI()
+		api.pages["/v1/sites"] = unifi.PageResult{
+			Items: []map[string]any{
+				{"id": aclTestSite, "name": "Lab Site", "internalReference": "lab-site"},
+				{"id": otherSite, "name": "Branch Site", "internalReference": "branch"},
+			},
+			Total: 2,
+		}
+		api.pages[base+"/acl-rules"] = unifi.PageResult{
+			Items: []map[string]any{
+				{
+					"id":      aclTestID3,
+					"name":    "Zebra",
+					"enabled": true,
+					"index":   int64(200),
+					"action":  "BLOCK",
+					"type":    "IPV4",
+				},
+				{
+					"id":                  aclTestID2,
+					"name":                "beta",
+					"enabled":             false,
+					"index":               int64(100),
+					"action":              "ALLOW",
+					"type":                "IPV4",
+					"description":         "Disabled ACL",
+					"unlisted_secret_key": "drop-me",
+					"sourceFilter": map[string]any{
+						"ipAddressesOrSubnets": []any{"192.0.2.10"},
+						"nested_secret":        "drop-me",
+					},
+					"metadata": map[string]any{"origin": "USER_DEFINED", "configurable": true},
+				},
+				{
+					"id":      aclTestID1,
+					"name":    "Alpha",
+					"enabled": true,
+					"index":   int64(100),
+					"action":  "ALLOW",
+					"type":    "IPV4",
+				},
+				{
+					"id":      aclTestID4,
+					"name":    "alpha",
+					"enabled": true,
+					"index":   int64(100),
+					"action":  "ALLOW",
+					"type":    "IPV4",
+				},
+			},
+			Total: 4,
+		}
+		api.pages[otherBase+"/acl-rules"] = unifi.PageResult{
+			Items: []map[string]any{
+				{"id": aclTestID1, "name": "Branch ACL", "enabled": true, "index": int64(50)},
+			},
+			Total: 1,
+		}
+		return api
+	}
+
+	t.Run("all sites sorted deterministically and allowlisted", func(t *testing.T) {
+		out, err := BuildACLRules(ctx, newMultiAPI(), "", nil)
+		if err != nil {
+			t.Fatalf("BuildACLRules: %v", err)
+		}
+		if out["schema"] != unifi.APISchema || out["partial"] != false || out["truncated"] != false {
+			t.Fatalf("unexpected envelope: %+v", out)
+		}
+		totals := out["totals"].(map[string]any)
+		if totals["sites"] != 2 || totals["acl_rules"] != 5 {
+			t.Fatalf("totals = %+v, want sites=2 acl_rules=5", totals)
+		}
+		sites := out["sites"].([]map[string]any)
+		rules := sites[0]["acl_rules"].([]map[string]any)
+		gotIDs := make([]string, len(rules))
+		for i, r := range rules {
+			gotIDs[i] = r["id"].(string)
+		}
+		// (100, "alpha", id1), (100, "alpha", id4), (100, "beta", id2), (200, "zebra", id3)
+		wantIDs := []string{aclTestID1, aclTestID4, aclTestID2, aclTestID3}
+		if !slices.Equal(gotIDs, wantIDs) {
+			t.Fatalf("sorted ids = %v, want %v", gotIDs, wantIDs)
+		}
+		assertNoACLKeys(t, out, "unlisted_secret_key", "nested_secret")
+	})
+
+	t.Run("site_id and enabled filters", func(t *testing.T) {
+		enabled := false
+		out, err := BuildACLRules(ctx, newMultiAPI(), strings.ToUpper(aclTestSite), &enabled)
+		if err != nil {
+			t.Fatalf("BuildACLRules: %v", err)
+		}
+		sites := out["sites"].([]map[string]any)
+		if len(sites) != 1 || sites[0]["id"] != aclTestSite {
+			t.Fatalf("sites = %+v", sites)
+		}
+		siteTotals := sites[0]["totals"].(map[string]any)
+		if siteTotals["acl_rules"] != 4 || siteTotals["matching_acl_rules"] != 1 {
+			t.Fatalf("site totals = %+v", siteTotals)
+		}
+		rules := sites[0]["acl_rules"].([]map[string]any)
+		if len(rules) != 1 || rules[0]["id"] != aclTestID2 {
+			t.Fatalf("filtered rules = %+v", rules)
+		}
+	})
+
+	t.Run("invalid site_id refused", func(t *testing.T) {
+		_, err := BuildACLRules(ctx, newMultiAPI(), "not-a-uuid", nil)
+		if unifi.CodeOf(err) != unifi.CodeInputInvalid {
+			t.Fatalf("err = %v, want %s", err, unifi.CodeInputInvalid)
+		}
+	})
+
+	t.Run("404 degrades gracefully to partial", func(t *testing.T) {
+		api := newFakeACLAPI()
+		api.missingPaths[base+"/acl-rules"] = true
+		out, err := BuildACLRules(ctx, api, aclTestSite, nil)
+		if err != nil {
+			t.Fatalf("BuildACLRules: %v", err)
+		}
+		if out["partial"] != true {
+			t.Fatalf("partial = %v, want true", out["partial"])
+		}
+		if got := out["unavailable_relations"].([]string); !slices.Equal(got, []string{"acl_rules"}) {
+			t.Fatalf("unavailable_relations = %v, want [acl_rules]", got)
+		}
+	})
+
+	t.Run("page and selector truncation propagate", func(t *testing.T) {
+		api := newFakeACLAPI()
+		manyIPs := make([]any, unifi.MaxSelectorItems+1)
+		for i := range manyIPs {
+			manyIPs[i] = fmt.Sprintf("198.51.100.%d", i%256)
+		}
+		api.pages[base+"/acl-rules"] = unifi.PageResult{
+			Items: []map[string]any{
+				{
+					"id":      aclTestID1,
+					"name":    "Big",
+					"enabled": true,
+					"index":   int64(1),
+					"sourceFilter": map[string]any{
+						"ipAddressesOrSubnets": manyIPs,
+					},
+				},
+			},
+			Total:     2,
+			Truncated: true,
+		}
+		out, err := BuildACLRules(ctx, api, aclTestSite, nil)
+		if err != nil {
+			t.Fatalf("BuildACLRules: %v", err)
+		}
+		if out["truncated"] != true || out["partial"] != true {
+			t.Fatalf("truncated=%v partial=%v, want true/true", out["truncated"], out["partial"])
+		}
+	})
+}

@@ -20,9 +20,9 @@ func TestPromptNameHelpersReturnClones(t *testing.T) {
 		get  func() []string
 		want int
 	}{
-		{"readonly", tools.ReadOnlyPromptNames, 4},
-		{"approval", tools.ApprovalPromptNames, 5},
-		{"direct", tools.DirectPromptNames, 4},
+		{"readonly", tools.ReadOnlyPromptNames, 9},
+		{"approval", tools.ApprovalPromptNames, 10},
+		{"direct", tools.DirectPromptNames, 9},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -130,6 +130,11 @@ func TestPromptsAndInstructionsAcrossModes(t *testing.T) {
 				"trace-client":              {"identifier": "192.0.2.42", "destination": "198.51.100.10:443"},
 				"device-health-check":       {"site_id": testSite, "state": "OFFLINE"},
 				"plan-firewall-change":      {"goal": "Allow 192.0.2.42 to TCP 443", "site_id": testSite},
+				"audit-gateway":             {"site_id": testSite},
+				"audit-vpn-isolation":       {"site_id": testSite, "tunnel_name": "Branch Tunnel"},
+				"audit-wifi-and-physical":   {"site_id": testSite},
+				"audit-iot-segmentation":    {"site_id": testSite, "iot_zone": "IoT"},
+				"plan-mode2-migration":      {"site_id": testSite},
 				"recover-uncertain-request": {"request_id": "00000000-0000-4000-8000-000000000999"},
 			}
 			for _, name := range want {
@@ -146,6 +151,9 @@ func TestPromptsAndInstructionsAcrossModes(t *testing.T) {
 				}
 				if name == "plan-firewall-change" && !strings.Contains(tcText.Text, tc.wantPlanText) {
 					t.Errorf("plan-firewall-change text missing %q: %s", tc.wantPlanText, tcText.Text)
+				}
+				if name == "audit-iot-segmentation" && !strings.Contains(tcText.Text, tc.wantPlanText) {
+					t.Errorf("audit-iot-segmentation text missing %q: %s", tc.wantPlanText, tcText.Text)
 				}
 				if name == "recover-uncertain-request" && !strings.Contains(tcText.Text, "result.batch") {
 					t.Errorf("recover-uncertain-request missing result.batch guidance")

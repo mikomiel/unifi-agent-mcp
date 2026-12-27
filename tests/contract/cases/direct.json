@@ -9,8 +9,10 @@
       ],
       "expect_tools": {
         "$exact": [
+          "unifi_acl_rules",
           "unifi_active_clients",
           "unifi_audit_firewall",
+          "unifi_audit_gateway",
           "unifi_config_map",
           "unifi_device_health",
           "unifi_firewall_batch_direct",
@@ -495,8 +497,13 @@
       "expect_prompts": {
         "$exact": [
           "audit-firewall",
+          "audit-gateway",
+          "audit-iot-segmentation",
+          "audit-vpn-isolation",
+          "audit-wifi-and-physical",
           "device-health-check",
           "plan-firewall-change",
+          "plan-mode2-migration",
           "trace-client"
         ]
       },
