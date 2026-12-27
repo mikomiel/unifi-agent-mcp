@@ -89,13 +89,10 @@ func RunPinCert(ctx context.Context, opts PinCertOptions) int {
 	dialCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// InsecureSkipVerify is used strictly and exclusively in this explicit interactive
-	// TOFU certificate-fetching CLI helper so an operator can inspect and pin a
-	// self-signed controller leaf certificate. Runtime verification in internal/unifi
-	// never skips verification.
+	// Keep TLS certificate and hostname verification enabled to prevent MITM during pinning.
 	tlsCfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true, //nolint:gosec // Explicit interactive TOFU pin-fetch helper only.
+		InsecureSkipVerify: false,
 	}
 	if serverName != "" {
 		tlsCfg.ServerName = serverName
