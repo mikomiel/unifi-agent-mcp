@@ -61,7 +61,7 @@ Run these checks before restarting running services:
 
 | Change | Action |
 | --- | --- |
-| Zero Python runtime required | Remove legacy Python venv/dependency workarounds, `pip` extras, and `PYTHONDONTWRITEBYTECODE=1` from custom `systemd` units (see [examples/](examples/)). |
+| Zero Python runtime required | Remove legacy Python venv/dependency workarounds, `pip` extras, and `PYTHONDONTWRITEBYTECODE=1` from custom `systemd` units (the units in [examples/](examples/) omit it). |
 | Strict `systemd` notification & hardening | Update unit files to `Type=notify`, `WatchdogSec=`, `RestartPreventExitStatus=2`, and `LoadCredential=` as shown in [unifi-firewall-mcp.service](examples/unifi-firewall-mcp.service), [unifi-firewall-executor.service](examples/unifi-firewall-executor.service), and [unifi-readonly-mcp.service](examples/unifi-readonly-mcp.service). |
 | Strict config validation (exit code `2`) | Ensure `VAR` and `VAR_FILE` are never both set, and confirm `UNIFI_NETWORK_PINNED_CERT_FILE` holds **exactly one** unexpired leaf `CERTIFICATE` block (not a chain). Startup errors print `<CODE>: <SETTING_NAME>: <reason>` without echoing secret values. |
 | Mode 2 `privilege-broker` requirement | Upgrade `privilege-broker` to `0.12.0+` if installing `v1.1.0+`. (`0.4.0+` worked only with earlier single-operation releases.) |
@@ -80,11 +80,17 @@ If an upgrade of `unifi-agent-mcp` / `unifi-firewall-executor` misbehaves:
    unifi-firewall-executor --version
    ```
 
-2. **Restart the affected services:**
+2. **Restart the affected service(s) for your mode:**
 
    ```sh
+   # Mode 1 (systemd read-only service):
+   sudo systemctl restart unifi-readonly-mcp.service
+
+   # Mode 2 (split-privilege):
    sudo systemctl restart unifi-firewall-mcp.service unifi-firewall-executor.service
    ```
+
+   For local `stdio` clients, restart the MCP client instead.
 
 3. **Verify recovery:**
    - `GET http://127.0.0.1:<port>/health` returns HTTP `200` with `{"status":"ok","service":"unifi-agent-mcp"}`.

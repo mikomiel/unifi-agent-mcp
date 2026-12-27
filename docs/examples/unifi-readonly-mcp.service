@@ -1,5 +1,9 @@
 # Hardened read-only Mode 1 UniFi Network MCP server (HTTP loopback default).
 # Holds ONLY the read-only Viewer API key; exposes 9 diagnostic tools and no writes.
+# Prerequisites: create system user/group "unifi-readonly-mcp" and place the
+# root-owned viewer key at /etc/unifi-agent-mcp/viewer.key (mode 0600);
+# ProtectHome=true hides home-directory keys. Remove UNIFI_NETWORK_PINNED_CERT_FILE
+# when the controller uses a system-trusted CA.
 # For remote clients, place a TLS reverse proxy in front of 127.0.0.1:8080, or
 # isolate a non-loopback bind behind an nftables allowlist and explicitly set
 # UNIFI_MCP_ALLOW_UNAUTHENTICATED=1. Mode 1 refuses UNIFI_MCP_*_TOKEN* and
