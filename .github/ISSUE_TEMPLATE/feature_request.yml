@@ -2,10 +2,32 @@ name: Request a feature
 description: Describe a use case the project could support.
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste API keys, tokens, private keys, real certificates, or private network secrets.** Use synthetic examples (`controller.example.test`, `192.0.2.10`).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Read-only diagnostic
+        - Mode 2 / Mode 3 firewall or traffic-list write
+        - CLI, packaging, or docs
+        - Other
+    validations:
+      required: true
   - type: textarea
     id: use_case
     attributes:
       label: Use case
-      description: Explain what the agent should be able to do and how to verify it.
+      description: Explain what the agent or operator should be able to do and how to verify it.
     validations:
       required: true
+  - type: checkboxes
+    id: scrubbed
+    attributes:
+      label: Safety check
+      options:
+        - label: I confirmed this report contains no API keys, tokens, private keys, real certificates, or private network secrets.
+          required: true

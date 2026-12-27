@@ -1,12 +1,52 @@
 name: Report a bug
-description: Report a reproducible problem with the MCP server.
+description: Report a reproducible problem with unifi-agent-mcp or unifi-firewall-executor.
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste API keys, bearer tokens, private keys, or real certificates.** Replace hostnames and IPs with synthetic values (for example `controller.example.test`, `192.0.2.10`).
+        For security vulnerabilities, use [private vulnerability reporting](https://github.com/mikomiel/unifi-agent-mcp/security/advisories/new) instead of opening a public issue (see `SECURITY.md`).
+  - type: input
+    id: version
+    attributes:
+      label: unifi-agent-mcp version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Operating mode
+      options:
+        - Mode 1 (Read-Only, default)
+        - Mode 2 (Passkey 2FA via privilege-broker)
+        - Mode 3 (Unsafe Direct / --unsafe-direct-writes)
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: MCP transport
+      options:
+        - stdio
+        - streamable-http
+        - http
+        - sse
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: UniFi Network version and MCP client
+      placeholder: "UniFi Network 11.x, Claude Desktop / Claude Code / Cursor / VS Code / Codex / OpenCode"
+    validations:
+      required: true
   - type: textarea
     id: reproduction
     attributes:
       label: Reproduction
-      description: Include the UniFi Network version, MCP client, relevant settings with sensitive values removed, and the smallest steps to reproduce.
+      description: Include relevant non-secret settings (error code prefix, tool name) and the smallest steps to reproduce.
     validations:
       required: true
   - type: textarea
@@ -15,3 +55,10 @@ body:
       label: Expected and observed behavior
     validations:
       required: true
+  - type: checkboxes
+    id: scrubbed
+    attributes:
+      label: Safety check
+      options:
+        - label: I confirmed this report contains no API keys, tokens, private keys, real certificates, or private network secrets.
+          required: true
