@@ -41,9 +41,15 @@ Client-specific configs for **Claude Code**, **Claude Desktop**, **Cursor**, **V
 
 ### Let your AI agent set it up
 
-Paste this prompt into Claude Code, Codex CLI, OpenCode, or Cursor to have your agent guide setup step by step:
+Paste one of these prompts into Claude Code, Codex CLI, OpenCode, or Cursor to have your agent guide setup step by step:
 
-> Read `docs/agent-setup.md` from a pinned release tag (for example `v1.1.0`) or local clone of `https://github.com/mikomiel/unifi-agent-mcp` and help me set up and verify `unifi-agent-mcp`. Ask me first which MCP client, OS, security mode (default to Mode 1 Read-Only), and TLS setup I use. Never ask me to paste API keys or tokens into chat, never disable TLS verification, and ask for confirmation before running `sudo` or editing global client configs.
+**Quick Read-Only / Unified Gateway Setup (Mode 1, default):**
+
+> Read `docs/agent-setup.md` (Track A) from a pinned release tag (for example `v1.1.0`) or local clone of `https://github.com/mikomiel/unifi-agent-mcp` and help me set up and verify read-only `unifi-agent-mcp`. Ask me first which MCP client, OS, controller URL, and TLS setup I use (and whether I plan to add optional read-only Gateway OS SSH once `v1.2.0+` ships). Help pin a self-signed controller leaf certificate only after I confirm its SHA-256 fingerprint, configure my client with a Viewer API key file, and run a first read-only `unifi_config_map` audit. Never ask me to paste secrets into chat, never disable TLS verification, and ask before running `sudo` or editing global client configs.
+
+**Full Passkey 2FA Stack (`privilege-broker` `0.12.0+` + `unifi-agent-mcp` Mode 2):**
+
+> Read `docs/agent-setup.md` (Tracks B-0 and B) and `docs/upgrading.md` from a pinned release tag or local clone of `https://github.com/mikomiel/unifi-agent-mcp` and help me deploy or connect `privilege-broker` `0.12.0+` with split-privilege `unifi-agent-mcp` Mode 2. Guide me through hardware WebAuthn passkey enrollment, UniFi reverse-proxy routes (`docs/examples/nginx-unifi-broker.conf` or `docs/examples/Caddyfile-unifi-broker`) with `UNIFI_BROKER_OPERATOR_PROXY_TOKEN`, split Viewer (`unifi-firewall-mcp`) and Site Admin (`unifi-firewall-executor`) API keys, distinct requester/executor mTLS certificates, mirrored `scope.json` and `privilege-broker-unifi-policy.json`, and a harmless disabled-rule passkey canary. Never ask me to paste secrets into chat, never disable TLS verification, and ask before every privileged or host-mutating command.
 
 ### Try asking...
 
@@ -228,6 +234,7 @@ This repository bundles an Agent Skill at [`skills/unifi-network/SKILL.md`](skil
 - [docs/deployment.md](docs/deployment.md) — split-privilege `systemd`, mTLS, `nftables`, and canary verification guide.
 - [docs/unifi-api-reference.md](docs/unifi-api-reference.md) — tool-to-endpoint mapping, degradation rules, and controller quirks.
 - [docs/runbooks.md](docs/runbooks.md) — certificate/key rotation, `uncertain` recovery, drift/scan triage, and rollback procedures.
+- [docs/upgrading.md](docs/upgrading.md) — version-skew ordering (`privilege-broker` first), release-specific upgrade notes, pre-restart checks, and rollback.
 
 Use [GitHub Issues](https://github.com/mikomiel/unifi-agent-mcp/issues) for defects and feature requests. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 

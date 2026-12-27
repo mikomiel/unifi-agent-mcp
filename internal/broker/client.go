@@ -33,6 +33,8 @@ const (
 	ExecutorCapabilities = "policy,reorder,traffic_list,policy_batch"
 	// CapabilitiesHeader names the single header sent on executor queue/claim/recovery calls.
 	CapabilitiesHeader = "X-UniFi-Executor-Capabilities"
+	// ComponentVersionHeader names the optional caller version header sent on broker calls.
+	ComponentVersionHeader = "Component-Version"
 	// MaxQueueIDs bounds each queue ID slice returned by GET /v1/unifi/work.
 	MaxQueueIDs = 20
 	// MaxListLimit bounds GET /v1/unifi/requests page sizes.
@@ -41,6 +43,8 @@ const (
 	DefaultListLimit = 20
 	// DefaultTimeout is the default broker HTTP timeout.
 	DefaultTimeout = 10 * time.Second
+
+	maxComponentVersionLen = 64
 )
 
 var allowedListStatuses = map[string]struct{}{
@@ -58,6 +62,8 @@ type Config struct {
 	RootCAs          *x509.CertPool
 	Timeout          time.Duration
 	MaxResponseBytes int
+	// ComponentVersion is an optional token sent in the Component-Version header.
+	ComponentVersion string
 }
 
 // SubmitResult carries the non-secret reference returned by POST /v1/unifi/requests.
@@ -238,6 +244,28 @@ func validateBrokerURL(rawURL string) (string, error) {
 	return strings.TrimRight(parsed.String(), "/"), nil
 }
 
+func validateComponentVersion(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if len(raw) > maxComponentVersionLen {
+		return "", runtime.NewConfigError(unifi.CodeBrokerConfig, "ComponentVersion", "must be a valid component version token")
+	}
+	for i := range len(raw) {
+		if !isComponentVersionByte(raw[i]) {
+			return "", runtime.NewConfigError(unifi.CodeBrokerConfig, "ComponentVersion", "must be a valid component version token")
+		}
+	}
+	return raw, nil
+}
+
+func isComponentVersionByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') ||
+		(b >= 'a' && b <= 'z') ||
+		(b >= '0' && b <= '9') ||
+		b == '.' || b == '_' || b == '+' || b == '/' || b == '!' || b == '-'
+}
+
 // Client is a pooled mTLS HTTPS client for privilege-broker's UniFi routes.
 type Client struct {
 	cfg        Config
@@ -253,6 +281,11 @@ func NewClient(cfg Config) (*Client, error) {
 		return nil, err
 	}
 	cfg.BaseURL = baseURL
+	componentVersion, err := validateComponentVersion(cfg.ComponentVersion)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ComponentVersion = componentVersion
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
 	}
@@ -312,6 +345,9 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
+	if c.cfg.ComponentVersion != "" {
+		req.Header.Set(ComponentVersionHeader, c.cfg.ComponentVersion)
+	}
 	if executor {
 		req.Header.Set(CapabilitiesHeader, ExecutorCapabilities)
 	}
