@@ -76,7 +76,7 @@ Preview calls use **only `GET`** against the controller. Writes execute strictly
 | `unifi_traffic_list_update_request` | `GET .../traffic-matching-lists/{id}`<br>Full paginated `GET .../firewall/policies` scan | `PUT /v1/sites/{siteId}/traffic-matching-lists/{id}` | `GET .../traffic-matching-lists/{id}` |
 | `unifi_traffic_list_delete_request` | `GET .../traffic-matching-lists/{id}`<br>Full paginated `GET .../firewall/policies` scan | `DELETE /v1/sites/{siteId}/traffic-matching-lists/{id}` | `GET .../traffic-matching-lists/{id}` (expects HTTP `404` / `UNIFI_API_UNSUPPORTED`) |
 | `unifi_firewall_request_status` | Broker `GET /v1/unifi/requests/{id}` only | N/A | N/A |
-| `unifi_firewall_list_requests` | Broker `GET /v1/unifi/requests?limit=...&status=...` only | N/A | N/A (fails closed with `UNIFI_BROKER_UNSUPPORTED` on HTTP `404`/`405` from `privilege-broker 0.4.0`) |
+| `unifi_firewall_list_requests` | Broker `GET /v1/unifi/requests?limit=...&status=...` only | N/A | N/A (requires `privilege-broker 0.12.0+`; fails closed with `UNIFI_BROKER_UNSUPPORTED` on HTTP `404`/`405` from older brokers) |
 
 *(`...` abbreviates `/v1/sites/{siteId}`.)*
 
@@ -101,7 +101,7 @@ Do not confuse `privilege-broker` routes (`UNIFI_BROKER_URL`) with UniFi control
 | --- | --- | --- |
 | MCP requester | `POST /v1/unifi/requests` | `privilege-broker 0.4.0+` |
 | MCP requester | `GET /v1/unifi/requests/{requestId}` | Returns allowlisted status and execution result |
-| MCP requester | `GET /v1/unifi/requests` | Bounded summary list (`limit` `1`–`100`, default `20`); `policy_batch` results carry compact counts only (ID lists and `steps` live on `GET /v1/unifi/requests/{requestId}`); fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0` (`HTTP 404`/`405`) |
+| MCP requester | `GET /v1/unifi/requests` | Bounded summary list (`limit` `1`–`100`, default `20`); `policy_batch` results carry compact counts only (ID lists and `steps` live on `GET /v1/unifi/requests/{requestId}`); requires `privilege-broker 0.12.0+`; fails closed with `UNIFI_BROKER_UNSUPPORTED` on older brokers (`HTTP 404`/`405`) |
 | Operator browser | `GET/POST /v1/unifi/requests/{requestId}/approval`, `POST .../denial` | Served by `privilege-broker` |
 | Executor | `GET /v1/unifi/work` (with `X-UniFi-Executor-Capabilities`) | Returns up to `20` IDs each for `request_ids` and `recover_ids` |
 | Executor | `GET /v1/unifi/requests/{requestId}/recovery` (with capabilities header) | Read-only reconciliation proposal fetch |

@@ -6,7 +6,7 @@ Starts read-only by default, with opt-in passkey 2FA approvals via [privilege-br
 | Mode | Tools | Credential in MCP | Best For | Approval |
 | --- | --- | --- | --- | --- |
 | **Mode 1: Read-Only** *(default)* | 9 diagnostic | Viewer API key | Safe inspection, audits, tracing | None needed (no write tools) |
-| **Mode 2: Passkey 2FA** *(recommended for writes)* | 19 (9 read + 10 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.4.0+` (`policy_batch` requires a paired release) |
+| **Mode 2: Passkey 2FA** *(recommended for writes)* | 19 (9 read + 10 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.4.0+` (`policy_batch` and `unifi_firewall_list_requests` require `0.12.0+`) |
 | **Mode 3: Unsafe Direct ("YOLO")** *(not recommended)* | 17 (9 read + 8 `*_direct`) | Site Admin write key | Disposable labs / single-operator opt-in | None (double opt-in + hard blocks + audit log) |
 
 ## Quick Start (30 seconds)
@@ -110,7 +110,7 @@ Provide distinct, high-entropy `UNIFI_MCP_READ_TOKEN` and `UNIFI_MCP_REQUEST_TOK
 
 A dedicated endpoint can serve the approval tools without MCP bearer tokens by setting `UNIFI_MCP_ISOLATED_APPROVAL=1` on `unifi-agent-mcp`. The CLI refuses `UNIFI_MCP_ISOLATED_APPROVAL=1` if any `UNIFI_MCP_*_TOKEN*` variable is set, or if `UNIFI_MCP_HOST` is non-loopback without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. Restrict that endpoint with transport or host firewall admission. See the [deployment guide](docs/deployment.md), [architecture guide](docs/architecture.md), and blank templates in [examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
 
-Configure `UNIFI_BROKER_URL`, `UNIFI_BROKER_CLIENT_CERT_FILE`, `UNIFI_BROKER_CLIENT_KEY_FILE`, and optional `UNIFI_BROKER_CA_FILE` for the caller's broker mTLS identity. Use [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.4.0` or later and mirror `allow_reorder` and `traffic_list_sites` in the broker's UniFi policy.
+Configure `UNIFI_BROKER_URL`, `UNIFI_BROKER_CLIENT_CERT_FILE`, `UNIFI_BROKER_CLIENT_KEY_FILE`, and optional `UNIFI_BROKER_CA_FILE` for the caller's broker mTLS identity. Use [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.12.0` or later (`0.4.0+` for earlier single-operation releases; `unifi-firewall-executor` `1.1.0+` requires `0.12.0+` for the `policy_batch` capability token) and mirror `allow_reorder` and `traffic_list_sites` in the broker's UniFi policy.
 
 ## Approval tools (Mode 2)
 
@@ -122,12 +122,12 @@ Each proposal tool builds a typed proposal, submits it to the broker, and return
 | `unifi_firewall_update_request` | `readOnly: false`, `destructive: false` | Queue replacement or clearing of fields on a user-defined rule. |
 | `unifi_firewall_delete_request` | `readOnly: false`, `destructive: false` | Queue deletion of a user-defined rule. |
 | `unifi_firewall_reorder_request` | `readOnly: false`, `destructive: false` | Queue a new user-defined rule order for one zone pair. |
-| `unifi_firewall_batch_request` | `readOnly: false`, `destructive: false` | Queue a single-approval batch (`1`–`20` create/update/delete steps + optional `after_order`) for one zone pair. Requires a paired `privilege-broker` release supporting `policy_batch`. |
+| `unifi_firewall_batch_request` | `readOnly: false`, `destructive: false` | Queue a single-approval batch (`1`–`20` create/update/delete steps + optional `after_order`) for one zone pair. Requires `privilege-broker 0.12.0+`. |
 | `unifi_traffic_list_create_request` | `readOnly: false`, `destructive: false` | Queue creation of a traffic matching list. |
 | `unifi_traffic_list_update_request` | `readOnly: false`, `destructive: false` | Queue replacement of a list's name and items. |
 | `unifi_traffic_list_delete_request` | `readOnly: false`, `destructive: false` | Queue deletion of an unreferenced list. |
 | `unifi_firewall_request_status` | `readOnly: true`, `destructive: false` | Read approval and verified execution outcome for one request. |
-| `unifi_firewall_list_requests` | `readOnly: true`, `destructive: false` | List bounded non-secret approval request summaries (`GET /v1/unifi/requests`). Fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0`. |
+| `unifi_firewall_list_requests` | `readOnly: true`, `destructive: false` | List bounded non-secret approval request summaries (`GET /v1/unifi/requests`). Requires `privilege-broker 0.12.0+` (fails closed with `UNIFI_BROKER_UNSUPPORTED` on older brokers). |
 
 ### Firewall policy & traffic matching list rules
 
@@ -191,7 +191,7 @@ Each executed or reconciled request emits one non-secret single-line JSON record
 
 Set `UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS` to an integer from `1` to `60` to run as a continuous polling daemon with `systemd` `sd_notify` readiness (`READY=1`), per-pass watchdog heartbeats (`WATCHDOG=1`), status updates (`STATUS=broker=...`), and clean shutdown (`STOPPING=1`) on `SIGTERM`/`SIGINT`. See [docs/deployment.md](docs/deployment.md), [docs/runbooks.md](docs/runbooks.md), and [systemd unit examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
 
-**Upgrade ordering:** upgrade `privilege-broker` **before** upgrading `unifi-firewall-executor`. This executor unconditionally sends `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch` on every work, claim, and recovery call, and `privilege-broker 0.4.0` rejects unknown capability tokens with HTTP `400` on `GET /v1/unifi/work`. Traffic matching list results carry `observed_list_id`, policy results carry `observed_policy_id`, `policy_batch` results carry bounded `batch` details (mutually exclusive with observed IDs; omitted on batch-less `refused`/`failed` results), and reorder results carry no observed ID. Keep `allow_reorder` and `traffic_list_sites` synchronized with the broker's UniFi policy.
+**Upgrade ordering:** upgrade `privilege-broker` to `0.12.0+` **before** upgrading `unifi-firewall-executor`. This executor unconditionally sends `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch` on every work, claim, and recovery call, and `privilege-broker < 0.12.0` rejects unknown capability tokens with HTTP `400` on `GET /v1/unifi/work`. Traffic matching list results carry `observed_list_id`, policy results carry `observed_policy_id`, `policy_batch` results carry bounded `batch` details (mutually exclusive with observed IDs; omitted on batch-less `refused`/`failed` results), and reorder results carry no observed ID. Keep `allow_reorder` and `traffic_list_sites` synchronized with the broker's UniFi policy.
 
 ## Documentation
 

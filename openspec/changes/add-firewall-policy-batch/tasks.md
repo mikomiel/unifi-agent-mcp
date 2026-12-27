@@ -1,11 +1,13 @@
 ## 1. Paired `privilege-broker` Contract & Approval UI ([Issue #50](https://github.com/mikomiel/unifi-agent-mcp/issues/50))
 
-- [ ] 1.1 Add typed `policy_batch` proposal schema in `privilege-broker` enforcing exact keys, single directed `target`, `before_order`, `1..20` steps (`create` with `enabled: false` and optional `ref:`-prefixed `client_ref`, `update`, `delete`), unique `client_ref`, unique `policy_id` across `update`/`delete`, `after_order` permutation invariants, `1..500` char `reason`, and `<= 32,768` bytes canonical JSON.
-- [ ] 1.2 Enforce `UNIFI_BROKER_POLICY_FILE` admission on `policy_batch` (`target` in `targets`, and `allow_reorder: true` whenever `after_order != null`).
-- [ ] 1.3 Gate `GET /v1/unifi/work`, `POST /v1/unifi/requests/{id}/claim`, and `GET /v1/unifi/requests/{id}/recovery` on `X-UniFi-Executor-Capabilities` containing the exact token `policy_batch`.
-- [ ] 1.4 Render `policy_batch` on a single WebAuthn passkey approval page showing target, reason, canonical SHA-256 digest, every step diff (HTML-escaped), and a `before_order` vs `after_order` preview highlighting `ref:` placeholders and deleted UUIDs. Keep grant schema `unifi-firewall-approval.v1` and TTL `<= 90s` unchanged.
-- [ ] 1.5 Accept and persist bounded `result.batch` fields (mutually exclusive with `observed_policy_id` / `observed_list_id`, arrays `<= 20`) on `POST /v1/unifi/requests/{id}/result`, expose `result.batch` on `GET /v1/unifi/requests/{id}`, and keep `GET /v1/unifi/requests` summaries compact.
-- [ ] 1.6 Add synthetic broker unit/API tests covering capability gating, schema refusals (`enabled: true`, `> 20` steps, `> 32 KiB`, duplicate `client_ref`, duplicate `policy_id`), XSS escaping on the approval page, single-grant digest binding, and `result.batch` validation.
+Shipped in `mikomiel/privilege-broker#326` (`v0.12.0`).
+
+- [x] 1.1 Add typed `policy_batch` proposal schema in `privilege-broker` enforcing exact keys, single directed `target`, `before_order`, `1..20` steps (`create` with `enabled: false` and optional `ref:`-prefixed `client_ref`, `update`, `delete`), unique `client_ref`, unique `policy_id` across `update`/`delete`, `after_order` permutation invariants, `1..500` char `reason`, and `<= 32,768` bytes canonical JSON.
+- [x] 1.2 Enforce `UNIFI_BROKER_POLICY_FILE` admission on `policy_batch` (`target` in `targets`, and `allow_reorder: true` whenever `after_order != null`).
+- [x] 1.3 Gate `GET /v1/unifi/work`, `POST /v1/unifi/requests/{id}/claim`, and `GET /v1/unifi/requests/{id}/recovery` on `X-UniFi-Executor-Capabilities` containing the exact token `policy_batch`.
+- [x] 1.4 Render `policy_batch` on a single WebAuthn passkey approval page showing target, reason, canonical SHA-256 digest, every step diff (HTML-escaped), and a `before_order` vs `after_order` preview highlighting `ref:` placeholders and deleted UUIDs. Keep grant schema `unifi-firewall-approval.v1` and TTL `<= 90s` unchanged.
+- [x] 1.5 Accept and persist bounded `result.batch` fields (mutually exclusive with `observed_policy_id` / `observed_list_id`, arrays `<= 20`) on `POST /v1/unifi/requests/{id}/result`, expose `result.batch` on `GET /v1/unifi/requests/{id}`, and keep `GET /v1/unifi/requests` summaries compact.
+- [x] 1.6 Add synthetic broker unit/API tests covering capability gating, schema refusals (`enabled: true`, `> 20` steps, `> 32 KiB`, duplicate `client_ref`, duplicate `policy_id`), XSS escaping on the approval page, single-grant digest binding, and `result.batch` validation.
 
 ## 2. `unifi-agent-mcp` Implementation (`policy`, `firewall`, `broker`, `tools`)
 
@@ -22,7 +24,7 @@
 - [x] 3.1 Add Go unit tests in `internal/policy`, `internal/broker`, `internal/firewall`, and `internal/tools` covering canonical golden vectors (Python-equivalent JSON), all refusal scenarios (`UNIFI_POLICY_CHANGED`, out-of-scope zone pair, protected/system/default-index rules, `enabled: true` on `create`, duplicate `client_ref`, duplicate `policy_id`, `> 20` steps, `> 32 KiB`, missing capability), `skipped_already_matched`, step-0 vs mid-batch vs final-reorder failures, grant expiry mid-batch, read-only reconciliation (with and without `create`), and Mode 3 direct panic recovery.
 - [x] 3.2 Add Go fuzz target(s) for `ParseProposal` on `operation: "policy_batch"` and `BatchResult` response decoding, verifying zero panics and zero echoed values in error strings.
 - [x] 3.3 Extend `tests/contract/` with synthetic controller + broker scenarios for `policy_batch` success, pre-flight refusals, missing capability fail-closed behavior, mid-batch partial uncertainty without retry, reconciliation, and Mode 3 parity.
-- [ ] 3.4 Run `go test -race -shuffle=on ./...`, `go vet ./...`, `gofmt`, `python3 scripts/check_estate_identifiers.py`, and `gitleaks`. (`-race` pending CI: `gcc` is unavailable locally.)
+- [x] 3.4 Run `go test -race -shuffle=on ./...`, `go vet ./...`, `gofmt`, `python3 scripts/check_estate_identifiers.py`, and `gitleaks`. (`-race` verified in GitHub Actions CI run 52035997747.)
 
 ## 4. Documentation, Release Artifact, and Live Verification
 

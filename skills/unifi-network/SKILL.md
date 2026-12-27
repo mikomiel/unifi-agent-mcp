@@ -12,7 +12,7 @@ Operate UniFi Network through `unifi-agent-mcp` (Go v1) with read-first diagnost
 | Mode | Write Capability | What You Should Do |
 | --- | --- | --- |
 | **Mode 1: Read-Only** (default) | None — 9 curated inspection tools (`unifi_config_map`, `unifi_active_clients`, `unifi_firewall_policies`, `unifi_trace_endpoint`, `unifi_traffic_matching_lists`, `unifi_device_health`, `unifi_wan_vpn_status`, `unifi_wifi_and_dns`, `unifi_audit_firewall`) | Diagnose and present recommended changes as exact proposals for the operator to apply manually. |
-| **Mode 2: Passkey 2FA via `privilege-broker`** (recommended) | 10 broker-backed tools (`unifi_firewall_{create,update,delete,reorder,batch}_request`, `unifi_traffic_list_{create,update,delete}_request`, `unifi_firewall_request_status`, `unifi_firewall_list_requests`) → operator passkey approval → `unifi-firewall-executor` | Submit scoped proposals, hand the operator a clear summary + `approval_url`, and track status via `unifi_firewall_request_status`. Note: `unifi_firewall_list_requests` fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0`. |
+| **Mode 2: Passkey 2FA via `privilege-broker`** (recommended) | 10 broker-backed tools (`unifi_firewall_{create,update,delete,reorder,batch}_request`, `unifi_traffic_list_{create,update,delete}_request`, `unifi_firewall_request_status`, `unifi_firewall_list_requests`) → operator passkey approval → `unifi-firewall-executor` | Submit scoped proposals, hand the operator a clear summary + `approval_url`, and track status via `unifi_firewall_request_status`. Note: `unifi_firewall_batch_request` and `unifi_firewall_list_requests` require `privilege-broker 0.12.0+` (`unifi_firewall_list_requests` fails closed with `UNIFI_BROKER_UNSUPPORTED` on older brokers). |
 | **Mode 3: Unsafe Direct** (opt-in, not recommended for production/homelab) | Direct writes via `--unsafe-direct-writes` + `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK` (optional `--unsafe-direct-unscoped`) exposing 8 `*_direct` tools (`unifi_firewall_{create,update,delete,reorder,batch}_direct`, `unifi_traffic_list_{create,update,delete}_direct`) with structured `unifi.direct.outcome` audit logging | Treat every mutation as high risk; still inspect first, start created rules disabled, and verify post-write read-back. |
 
 **Hard-blocked in every mode:** `SYSTEM_DEFINED` rules, default-index (`2147483647`) rules, VLAN/network deletion, firewall zone deletion, device unadoption, and Wi-Fi passphrase/PSK disclosure.
@@ -49,7 +49,7 @@ Start read-only. Never propose a change before checking live state and checking 
    - Check `site.totals.acl_rules` from `unifi_audit_firewall()`. Per-rule switch ACL inspection and edits are outside the shipped toolset; ask the operator to verify individual ACL rules in the UniFi Web UI.
 9. **Checking pending/completed approval requests:**
    - Call `unifi_firewall_request_status(request_id)` for a known UUID.
-   - For listing in-flight requests across the queue, use `unifi_firewall_list_requests` (fails closed with `UNIFI_BROKER_UNSUPPORTED` on `privilege-broker 0.4.0`).
+   - For listing in-flight requests across the queue, use `unifi_firewall_list_requests` (requires `privilege-broker 0.12.0+`; fails closed with `UNIFI_BROKER_UNSUPPORTED` on older brokers).
 
 If `partial: true` or `truncated: true` is returned, **state explicitly** which `unavailable_relations` or bounds limited your conclusion.
 
