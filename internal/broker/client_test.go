@@ -550,3 +550,123 @@ func TestSubmitUnknownOutcomeAfterDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestComponentVersionHeader(t *testing.T) {
+	f := newMTLSFixture(t)
+	var gotHeaders []string
+	srv := newMTLSServer(t, f, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = append([]string(nil), r.Header.Values(broker.ComponentVersionHeader)...)
+		switch r.URL.Path {
+		case broker.Prefix + "/" + testReqID:
+			_, _ = w.Write([]byte(`{"request_id":"` + testReqID + `","status":"pending","execution_state":null,"result":null}`))
+		case "/v1/unifi/work":
+			_, _ = w.Write([]byte(`{"request_ids":[],"recover_ids":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	t.Run("sent when configured", func(t *testing.T) {
+		client, err := broker.NewClient(broker.Config{
+			BaseURL:          srv.URL,
+			ClientCert:       f.clientCert,
+			RootCAs:          f.caPool,
+			Timeout:          5 * time.Second,
+			ComponentVersion: "unifi-mcp/1.2.0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.CloseIdleConnections)
+
+		gotHeaders = nil
+		if _, err := client.Status(t.Context(), testReqID); err != nil {
+			t.Fatalf("Status failed: %v", err)
+		}
+		if len(gotHeaders) != 1 || gotHeaders[0] != "unifi-mcp/1.2.0" {
+			t.Fatalf("Status %s = %v, want [unifi-mcp/1.2.0]", broker.ComponentVersionHeader, gotHeaders)
+		}
+
+		gotHeaders = nil
+		if _, _, err := client.Work(t.Context()); err != nil {
+			t.Fatalf("Work failed: %v", err)
+		}
+		if len(gotHeaders) != 1 || gotHeaders[0] != "unifi-mcp/1.2.0" {
+			t.Fatalf("Work %s = %v, want [unifi-mcp/1.2.0]", broker.ComponentVersionHeader, gotHeaders)
+		}
+	})
+
+	t.Run("max length accepted", func(t *testing.T) {
+		tok := strings.Repeat("a", 64)
+		client, err := broker.NewClient(broker.Config{
+			BaseURL:          srv.URL,
+			ClientCert:       f.clientCert,
+			RootCAs:          f.caPool,
+			Timeout:          5 * time.Second,
+			ComponentVersion: tok,
+		})
+		if err != nil {
+			t.Fatalf("64-byte token rejected: %v", err)
+		}
+		t.Cleanup(client.CloseIdleConnections)
+
+		gotHeaders = nil
+		if _, err := client.Status(t.Context(), testReqID); err != nil {
+			t.Fatalf("Status failed: %v", err)
+		}
+		if len(gotHeaders) != 1 || gotHeaders[0] != tok {
+			t.Fatalf("%s = %v, want [%s]", broker.ComponentVersionHeader, gotHeaders, tok)
+		}
+	})
+
+	t.Run("omitted when empty", func(t *testing.T) {
+		client, err := broker.NewClient(broker.Config{
+			BaseURL:    srv.URL,
+			ClientCert: f.clientCert,
+			RootCAs:    f.caPool,
+			Timeout:    5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.CloseIdleConnections)
+
+		gotHeaders = []string{"sentinel"}
+		if _, err := client.Status(t.Context(), testReqID); err != nil {
+			t.Fatalf("Status failed: %v", err)
+		}
+		if len(gotHeaders) != 0 {
+			t.Fatalf("%s = %v, want omitted", broker.ComponentVersionHeader, gotHeaders)
+		}
+	})
+
+	invalidCases := []struct {
+		name  string
+		value string
+	}{
+		{"cr injected", "unifi-mcp/1.2.0\rX-Evil: 1"},
+		{"lf trailing", "unifi-mcp/1.2.0\n"},
+		{"crlf trailing", "unifi-mcp/1.2.0\r\n"},
+		{"embedded space", "unifi mcp/1.2.0"},
+		{"leading space", " unifi-mcp/1.2.0"},
+		{"whitespace only", "   "},
+		{"overlong 65", strings.Repeat("a", 65)},
+		{"control char", "unifi-mcp/1.2.0\x00"},
+		{"disallowed punctuation", "unifi-mcp/1.2.0;bad"},
+	}
+	for _, tc := range invalidCases {
+		t.Run("reject "+tc.name, func(t *testing.T) {
+			_, err := broker.NewClient(broker.Config{
+				BaseURL:          srv.URL,
+				ClientCert:       f.clientCert,
+				RootCAs:          f.caPool,
+				Timeout:          5 * time.Second,
+				ComponentVersion: tc.value,
+			})
+			want := unifi.CodeBrokerConfig + ": ComponentVersion: must be a valid component version token"
+			if err == nil || err.Error() != want {
+				t.Fatalf("NewClient(%q) err = %v, want %q", tc.value, err, want)
+			}
+		})
+	}
+}

@@ -376,6 +376,7 @@ func loadApprovalDependencies(env runtime.Env, scopePath string) (*policy.Policy
 		readClient.CloseIdleConnections()
 		return nil, nil, nil, 0, err
 	}
+	brokerCfg.ComponentVersion = "unifi-mcp/" + runtime.Version(version)
 	brkClient, err := broker.NewClient(brokerCfg)
 	if err != nil {
 		readClient.CloseIdleConnections()

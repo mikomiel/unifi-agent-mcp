@@ -45,19 +45,61 @@ def test_example_mcp_client_json_is_valid() -> None:
 
 
 def test_example_systemd_units_declare_expected_service_types() -> None:
+    readonly_unit = (EXAMPLES_DIR / "unifi-readonly-mcp.service").read_text(
+        encoding="utf-8"
+    )
     mcp_unit = (EXAMPLES_DIR / "unifi-firewall-mcp.service").read_text(
         encoding="utf-8"
     )
     executor_unit = (EXAMPLES_DIR / "unifi-firewall-executor.service").read_text(
         encoding="utf-8"
     )
-    assert "Type=notify\n" in mcp_unit
-    assert "WatchdogSec=" in mcp_unit
-    assert "UNIFI_MCP_ISOLATED_APPROVAL=1\n" in mcp_unit
+    for unit in (readonly_unit, mcp_unit, executor_unit):
+        assert "Type=notify\n" in unit
+        assert "WatchdogSec=" in unit
+        assert "PYTHONDONTWRITEBYTECODE" not in unit
 
-    assert "Type=notify\n" in executor_unit
-    assert "WatchdogSec=" in executor_unit
+    assert "UNIFI_MCP_ISOLATED_APPROVAL=1\n" in mcp_unit
     assert "UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=" in executor_unit
+    readonly_active = "\n".join(
+        line
+        for line in readonly_unit.splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    assert "UNIFI_NETWORK_WRITE_KEY" not in readonly_active
+    assert "UNIFI_MCP_READ_TOKEN" not in readonly_active
+    assert "UNIFI_MCP_REQUEST_TOKEN" not in readonly_active
+    assert "ProtectHome=true\n" in readonly_unit
+    assert "LoadCredential=unifi-api-key:/etc/unifi-agent-mcp/viewer.key\n" in readonly_unit
+
+
+def test_example_broker_proxy_templates_preserve_security_invariants() -> None:
+    nginx_conf = (EXAMPLES_DIR / "nginx-unifi-broker.conf").read_text(
+        encoding="utf-8"
+    )
+    assert "ssl_verify_client      on;" in nginx_conf
+    assert "proxy_pass_request_headers off;" in nginx_conf
+    assert "proxy_set_header Component-Version             $http_component_version;" in nginx_conf
+    assert (
+        "proxy_set_header X-UniFi-Executor-Capabilities "
+        "$http_x_unifi_executor_capabilities;"
+    ) in nginx_conf
+    assert "include /etc/nginx/broker/unifi-operator-header.conf;" in nginx_conf
+    assert 'proxy_set_header X-Unifi-Broker-Operator     "";' in nginx_conf
+    assert "location / {\n            return 404;\n        }" in nginx_conf
+
+    caddy_conf = (EXAMPLES_DIR / "Caddyfile-unifi-broker").read_text(
+        encoding="utf-8"
+    )
+    assert "mode require_and_verify" in caddy_conf
+    assert "header_up -*" in caddy_conf
+    assert "header_up Component-Version {header.Component-Version}" in caddy_conf
+    assert (
+        "header_up X-UniFi-Executor-Capabilities "
+        "{header.X-UniFi-Executor-Capabilities}"
+    ) in caddy_conf
+    assert "import /etc/caddy/broker/unifi-operator-header.caddy" in caddy_conf
+    assert "handle {\n\t\trespond 404\n\t}" in caddy_conf
 
 
 def test_example_nftables_rule_scopes_drop_to_mcp_port_only() -> None:
