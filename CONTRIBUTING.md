@@ -4,7 +4,7 @@ Use GitHub Issues to report a reproducible defect or propose a feature. Include 
 
 Open pull requests against `main`. Use [Conventional Commits](https://www.conventionalcommits.org/) and explain the user-visible behavior and the checks you ran. Follow the public-content checks in [AGENTS.md](AGENTS.md).
 
-The protected branch requires green CI and independent review of the exact pull request head. Merge Guard may merge approved changes only in the allowlisted paths declared in [.github/merge-guard.toml](.github/merge-guard.toml). A maintainer merges every other change, including workflows, `.github/**`, approval/policy/firewall write paths, packaging/firewall tests, scripts, dependencies, release manifests, and root policy files. A maintainer also merges every pull request from a fork.
+The protected branch requires green CI and independent review of the exact pull request head. Merge Guard may merge approved changes only in the allowlisted paths declared in [.github/merge-guard.toml](.github/merge-guard.toml). A maintainer merges every other change, including workflows, `.github/**`, approval/policy/firewall/TLS/SSH/runtime/CLI code, write-contract and packaging tests, scripts, dependencies, release manifests, and root policy files. A maintainer also merges every pull request from a fork.
 
 Release Please prepares a release pull request from versioned changes. Merging it is the maintainer's approval of the exact version and source commit, and the only approval of a release. The workflow reads the repository secret `RELEASE_PLEASE_TOKEN`.
 
