@@ -1,0 +1,3 @@
+# The build needs only the Linux wheels.
+*
+!dist/*-manylinux_*.whl
