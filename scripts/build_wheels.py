@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import hashlib
+import io
 import os
 import re
 import subprocess
+import tarfile
 import tempfile
 import time
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "unifi-agent-mcp"
@@ -35,6 +38,8 @@ PLATFORMS = {
     ("linux", "arm64"): "manylinux_2_17_aarch64.musllinux_1_2_aarch64",
     ("darwin", "amd64"): "macosx_13_0_x86_64",
     ("darwin", "arm64"): "macosx_13_0_arm64",
+    ("windows", "amd64"): "win_amd64",
+    ("windows", "arm64"): "win_arm64",
 }
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 
@@ -144,6 +149,87 @@ def description(readme: str, version: str) -> str:
     )
 
 
+def write_zip(path: Path, files: dict[str, tuple[bytes, int]], epoch: int) -> Path:
+    # A zip file cannot hold a time before 1980. Callers supply entries in final order
+    # (wheels must keep RECORD last).
+    stamp = time.gmtime(max(epoch, 315532800))[:6]
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, (content, mode) in files.items():
+            entry = zipfile.ZipInfo(name, stamp)
+            entry.create_system = 3  # Unix, so that installers and unzip read the mode.
+            entry.external_attr = (0o100000 | mode) << 16
+            archive.writestr(entry, content, zipfile.ZIP_DEFLATED, 9)
+    return path
+
+
+def standalone_archive(
+    out: Path,
+    version: str,
+    goos: str,
+    goarch: str,
+    binaries: dict[str, bytes],
+    licenses: dict[str, bytes],
+    epoch: int,
+) -> Path:
+    """Build a standalone .tar.gz (POSIX) or .zip (Windows) archive without sdist naming."""
+    # Underscores keep merge-guard's release-finalize from matching this as a PyPI sdist.
+    top = f"{NAME}_{version}_{goos}_{goarch}"
+    suffix = ".exe" if goos == "windows" else ""
+    files = dict(
+        sorted(
+            {
+                **{
+                    f"{top}/{name}{suffix}": (content, 0o755)
+                    for name, content in binaries.items()
+                },
+                **{
+                    f"{top}/licenses/{name}": (content, 0o644)
+                    for name, content in licenses.items()
+                },
+            }.items()
+        )
+    )
+    if goos == "windows":
+        return write_zip(out / f"{top}.zip", files, epoch)
+
+    dirs: set[str] = set()
+    for name in files:
+        parent = PurePosixPath(name).parent
+        while str(parent) != ".":
+            dirs.add(str(parent))
+            parent = parent.parent
+
+    path = out / f"{top}.tar.gz"
+    with (
+        path.open("wb") as handle,
+        gzip.GzipFile(
+            filename="", mode="wb", compresslevel=9, fileobj=handle, mtime=epoch
+        ) as gz,
+        tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as archive,
+    ):
+        for dirname in sorted(dirs):
+            info = tarfile.TarInfo(dirname)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            info.mtime = epoch
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            archive.addfile(info)
+        for name, (content, mode) in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            info.mode = mode
+            info.mtime = epoch
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            archive.addfile(info, io.BytesIO(content))
+    return path
+
+
 def wheel(
     out: Path,
     version: str,
@@ -154,6 +240,8 @@ def wheel(
     epoch: int,
 ) -> Path:
     info = f"{FILE_STEM}-{version}.dist-info"
+    # An installer copies each script under its name, and Windows runs it only with .exe.
+    suffix = ".exe" if platform.startswith("win_") else ""
     metadata = [
         "Metadata-Version: 2.4",
         f"Name: {NAME}",
@@ -173,7 +261,7 @@ def wheel(
         sorted(
             {
                 **{
-                    f"{FILE_STEM}-{version}.data/scripts/{name}": (content, 0o755)
+                    f"{FILE_STEM}-{version}.data/scripts/{name}{suffix}": (content, 0o755)
                     for name, content in binaries.items()
                 },
                 f"{info}/METADATA": ("\n".join(metadata).encode(), 0o644),
@@ -192,16 +280,7 @@ def wheel(
     record.append(f"{info}/RECORD,,")
     files[f"{info}/RECORD"] = ("\n".join([*record, ""]).encode(), 0o644)
 
-    path = out / f"{FILE_STEM}-{version}-py3-none-{platform}.whl"
-    # A zip file cannot hold a time before 1980.
-    stamp = time.gmtime(max(epoch, 315532800))[:6]
-    with zipfile.ZipFile(path, "w") as archive:
-        for name, (content, mode) in files.items():
-            entry = zipfile.ZipInfo(name, stamp)
-            entry.create_system = 3  # Unix, so that the installer reads the mode.
-            entry.external_attr = (0o100000 | mode) << 16
-            archive.writestr(entry, content, zipfile.ZIP_DEFLATED, 9)
-    return path
+    return write_zip(out / f"{FILE_STEM}-{version}-py3-none-{platform}.whl", files, epoch)
 
 
 def main() -> None:
@@ -210,11 +289,19 @@ def main() -> None:
     parser.add_argument("out", type=Path, help="the directory for the wheels")
     names = [f"{goos}/{goarch}" for goos, goarch in PLATFORMS]
     parser.add_argument("--only", choices=names, help="build this platform only, for a check")
+    parser.add_argument(
+        "--archives",
+        type=Path,
+        help="also write standalone .tar.gz/.zip archives into this directory",
+    )
     options = parser.parse_args()
     if not VERSION.fullmatch(options.version):
         parser.error(f"{options.version!r} is not MAJOR.MINOR.PATCH")
     out = options.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    archives_dir = options.archives.resolve() if options.archives is not None else None
+    if archives_dir is not None:
+        archives_dir.mkdir(parents=True, exist_ok=True)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     epoch = resolve_epoch()
     with tempfile.TemporaryDirectory() as work:
@@ -223,6 +310,12 @@ def main() -> None:
                 continue
             binaries, licenses = build(goos, goarch, options.version, Path(work))
             print(wheel(out, options.version, platform, binaries, licenses, readme, epoch).name)
+            if archives_dir is not None:
+                print(
+                    standalone_archive(
+                        archives_dir, options.version, goos, goarch, binaries, licenses, epoch
+                    ).name
+                )
 
 
 if __name__ == "__main__":

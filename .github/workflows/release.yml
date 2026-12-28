@@ -41,10 +41,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build the wheels
+      - name: Build the wheels and standalone archives
         env:
           VERSION: ${{ needs.verify.outputs.version }}
-        run: python3 scripts/build_wheels.py "$VERSION" "$RUNNER_TEMP/dist"
+        run: python3 scripts/build_wheels.py --archives "$RUNNER_TEMP/archives" "$VERSION" "$RUNNER_TEMP/dist"
       # Upload before either program runs, so its code cannot change the files.
       # Every later job needs this one, so a failed run of a program publishes nothing.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -53,7 +53,13 @@ jobs:
           path: ${{ runner.temp }}/dist/*.whl
           if-no-files-found: error
           overwrite: true
-      - name: Install the wheel in a clean environment and run it
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-archives
+          path: ${{ runner.temp }}/archives/*
+          if-no-files-found: error
+          overwrite: true
+      - name: Verify both programs from the linux/amd64 wheel and archive
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
@@ -63,6 +69,15 @@ jobs:
           cd "$RUNNER_TEMP"
           for binary in unifi-agent-mcp unifi-firewall-executor; do
             printed="$(venv/bin/$binary --version)"
+            test "$printed" = "$binary $VERSION"
+          done
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xzf "$RUNNER_TEMP/archives/unifi-agent-mcp_${VERSION}_linux_amd64.tar.gz" \
+            -C "$RUNNER_TEMP/unpacked"
+          top="$RUNNER_TEMP/unpacked/unifi-agent-mcp_${VERSION}_linux_amd64"
+          test -f "$top/licenses/LICENSE"
+          for binary in unifi-agent-mcp unifi-firewall-executor; do
+            printed="$("$top/$binary" --version)"
             test "$printed" = "$binary $VERSION"
           done
 
@@ -83,6 +98,12 @@ jobs:
           - runner: macos-15
             os: macosx
             arch: arm64
+          - runner: windows-2025
+            os: win
+            arch: amd64
+          - runner: windows-11-arm
+            os: win
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     permissions: {}
@@ -98,11 +119,15 @@ jobs:
           WHEEL_OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
         run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --no-index \
-            dist/*-"$WHEEL_OS"_*_"$ARCH".whl
+          python=python3 programs="$RUNNER_TEMP/venv/bin" suffix=""
+          if [ "$RUNNER_OS" = Windows ]; then
+            python=python programs="$RUNNER_TEMP/venv/Scripts" suffix=".exe"
+          fi
+          "$python" -m venv "$RUNNER_TEMP/venv"
+          "$programs/pip" install --disable-pip-version-check --no-index \
+            dist/*-"$WHEEL_OS"_*"$ARCH".whl
           for binary in unifi-agent-mcp unifi-firewall-executor; do
-            printed="$("$RUNNER_TEMP/venv/bin/$binary" --version)"
+            printed="$("$programs/$binary$suffix" --version)"
             test "$printed" = "$binary $VERSION"
           done
 
@@ -135,6 +160,212 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/notes-artifacts
+      - name: Write SHA-256 checksums into the draft release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES_ARTIFACTS: ${{ runner.temp }}/notes-artifacts
+        run: |
+          python3 -I - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+          FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
+          BLOCK = re.compile(
+              r"(?:\r?\n)*<!-- sha256-table -->\r?\n"
+              r"### SHA-256 checksums\r?\n\r?\n"
+              r"\| File \| SHA-256 \|\r?\n"
+              r"\| --- \| --- \|\r?\n"
+              r"(?:\| `[A-Za-z0-9][A-Za-z0-9._-]*` \| `[0-9a-f]{64}` \|\r?\n)+"
+              r"<!-- /sha256-table -->\s*\Z"
+          )
+
+          def fail(message: str) -> None:
+              print(f"::error::release_notes_refused: {message}")
+              sys.exit(1)
+
+          def gh_api(args: list[str], payload: dict | None = None):
+              cmd = ["gh", "api", "--hostname", "github.com", *args]
+              raw = json.dumps(payload).encode("utf-8") if payload is not None else None
+              done = subprocess.run(cmd, input=raw, capture_output=True, check=False)
+              if done.returncode != 0:
+                  err = done.stderr.decode("utf-8", errors="replace").strip()
+                  fail(f"gh api failed for {args[-1]}: {err}")
+              return json.loads(done.stdout) if done.stdout.strip() else None
+
+          def collect_digests(artifacts: Path) -> dict[str, str]:
+              entries = sorted(artifacts.iterdir()) if artifacts.is_dir() else []
+              if entries and all(
+                  e.name.startswith("release-") and e.is_dir() and not e.is_symlink()
+                  for e in entries
+              ):
+                  entries = [path for folder in entries for path in sorted(folder.iterdir())]
+              found: dict[str, str] = {}
+              for path in entries:
+                  if path.is_symlink() or not path.is_file() or not FILE_NAME.fullmatch(path.name):
+                      fail(f"unusable artifact file: {path.name}")
+                  if path.name in found:
+                      fail(f"duplicate artifact file: {path.name}")
+                  with path.open("rb") as handle:
+                      found[path.name] = hashlib.file_digest(handle, "sha256").hexdigest()
+              if not found:
+                  fail("no release artifacts found")
+              return dict(sorted(found.items()))
+
+          artifacts = Path(os.environ["NOTES_ARTIFACTS"])
+          try:
+              checksums = collect_digests(artifacts)
+              repo = os.environ["GITHUB_REPOSITORY"]
+              tag = os.environ["GITHUB_REF_NAME"]
+
+              found: list[int] = []
+              for attempt in range(6):
+                  if attempt:
+                      time.sleep(10)
+                  pages = gh_api(["--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"])
+                  found = [
+                      item["id"]
+                      for page in pages
+                      for item in page
+                      if item["tag_name"] == tag
+                  ]
+                  if found:
+                      break
+              if len(found) != 1 or not isinstance(found[0], int):
+                  fail(f"expected exactly 1 release for {tag}, got {len(found)}")
+
+              path = f"repos/{repo}/releases/{found[0]}"
+              release = gh_api([path])
+              draft = release.get("draft")
+              if draft is False:
+                  print(f"{tag} is published, its notes stay as they are")
+                  sys.exit(0)
+              if draft is not True:
+                  fail(f"GitHub does not say whether {tag} is a draft")
+
+              rows = "\n".join(f"| `{name}` | `{digest}` |" for name, digest in checksums.items())
+              table = (
+                  "<!-- sha256-table -->\n"
+                  "### SHA-256 checksums\n\n"
+                  "| File | SHA-256 |\n"
+                  "| --- | --- |\n"
+                  f"{rows}\n"
+                  "<!-- /sha256-table -->"
+              )
+              body = release.get("body") or ""
+              base = BLOCK.sub("", body).rstrip("\r\n")
+              new_body = f"{base}\n\n{table}" if base else table
+              gh_api(["--method", "PATCH", "--input", "-", path], {"tag_name": tag, "body": new_body})
+          finally:
+              shutil.rmtree(artifacts, ignore_errors=True)
+          PY
       - uses: mikomiel/merge-guard/actions/release-finalize@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
         with:
           pypi-project: unifi-agent-mcp
+
+  # `finalize` proved that PyPI serves exactly the wheels of this run, and the image takes
+  # its binaries from the same wheels. So it cannot differ from PyPI, and a fault here cannot
+  # hold back the release. To continue, run the failed jobs again.
+  image:
+    needs: [verify, finalize]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/mikomiel/unifi-agent-mcp
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # The version tag is set last, so its image is complete. A second build could have
+      # another digest, and a published version must not move.
+      - name: Look for the image of this version
+        id: existing
+        run: |
+          if digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}' 2>errors)"; then
+            echo "$IMAGE:$VERSION exists: $digest"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          # GHCR answers `denied` for a package that does not exist yet. That does not prove a
+          # free tag, so the last step looks again.
+          elif ! grep -qiE 'not found|name unknown|manifest unknown|denied|403 forbidden' errors; then
+            cat errors
+            echo "::error::the registry cannot say whether $IMAGE:$VERSION exists"
+            exit 1
+          fi
+      - if: steps.existing.outputs.digest == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - if: steps.existing.outputs.digest == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-wheels
+          path: dist/
+      - if: steps.existing.outputs.digest == ''
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: Build the image and push it without a tag
+        id: build
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          # The next step attests the image.
+          provenance: false
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Attest the build provenance of this digest
+        if: steps.existing.outputs.digest == ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Run the image, then tag it
+        if: steps.existing.outputs.digest == ''
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          server="$(docker run --rm --network none --read-only --cap-drop=ALL "$IMAGE@$DIGEST" --version)"
+          test "$server" = "unifi-agent-mcp $VERSION"
+          executor="$(docker run --rm --network none --read-only --cap-drop=ALL --entrypoint /usr/local/bin/unifi-firewall-executor "$IMAGE@$DIGEST" --version)"
+          test "$executor" = "unifi-firewall-executor $VERSION"
+          # The package exists now, so only `not found` proves that the version has no image.
+          if docker buildx imagetools inspect "$IMAGE:$VERSION" 2>errors; then
+            echo "::error::$IMAGE:$VERSION exists already, and a published version must not move"
+            exit 1
+          elif ! grep -qiE 'not found|manifest unknown' errors; then
+            cat errors
+            echo "::error::the registry cannot say whether $IMAGE:$VERSION exists"
+            exit 1
+          fi
+          # GitHub names the highest version, so a late run of an older release leaves `latest` alone.
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          if [ "$latest" = "v$VERSION" ]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          fi
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
