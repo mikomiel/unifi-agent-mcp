@@ -129,6 +129,48 @@ func TestRunInitScope(t *testing.T) {
 		}
 	})
 
+	t.Run("out-broker-policy without out-scope keeps stdout pure json", func(t *testing.T) {
+		brokerPath := filepath.Join(t.TempDir(), "unifi-policy.json")
+		var stdout, stderr bytes.Buffer
+		code := cli.RunInitScope(t.Context(), cli.InitScopeOptions{
+			Args: []string{
+				"--out-broker-policy", brokerPath,
+				"--site-id", docSite1,
+				"--source-zone", docZone1,
+				"--destination-zone", docZone2,
+			},
+			LoadClient: func() (cli.ControllerAPI, func(), error) {
+				return initScopeController(), nil, nil
+			},
+			Stdout: &stdout,
+			Stderr: &stderr,
+		})
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "wrote broker policy template to ") {
+			t.Fatalf("stderr missing broker policy status line: %q", stderr.String())
+		}
+		var doc cli.ScopeTemplate
+		if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+			t.Fatalf("stdout was not pure JSON: %v (%q)", err, stdout.String())
+		}
+		if len(doc.Targets) != 1 || doc.Targets[0].SiteID != docSite1 {
+			t.Fatalf("unexpected scope targets: %+v", doc.Targets)
+		}
+		brokerRaw, err := os.ReadFile(brokerPath)
+		if err != nil {
+			t.Fatalf("read broker policy: %v", err)
+		}
+		var bdoc cli.BrokerPolicyTemplate
+		if err := json.Unmarshal(brokerRaw, &bdoc); err != nil {
+			t.Fatalf("unmarshal broker policy: %v", err)
+		}
+		if strings.Contains(bdoc.Labels.Sites[docSite1], "\x1b") || len(bdoc.Labels.Sites[docSite1]) > 128 {
+			t.Fatalf("unsanitized or overlong site label: %q", bdoc.Labels.Sites[docSite1])
+		}
+	})
+
 	t.Run("partial or invalid target flags exit 2", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"--site-id", docSite1},

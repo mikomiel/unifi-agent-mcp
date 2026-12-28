@@ -1055,6 +1055,48 @@ func TestSubcommandDispatch(t *testing.T) {
 		}
 	})
 
+	t.Run("doctor mode 3 checks distinct write key", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-API-Key") != testAPIKey {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1/info":
+				_, _ = w.Write([]byte(`{"applicationVersion":"10.0.1"}`))
+			case "/v1/sites":
+				_, _ = w.Write([]byte(`{"data":[{"id":"00000000-0000-4000-8000-000000000001","name":"Default"}],"totalCount":1}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":[],"totalCount":0}`))
+			}
+		}))
+		defer srv.Close()
+
+		pinPath := filepath.Join(t.TempDir(), "ctrl.pem")
+		var pinOut, pinErr bytes.Buffer
+		if code := run(context.Background(), []string{"pin-cert", "--url", srv.URL, "--out", pinPath, "--yes"}, mapEnv(nil), &pinOut, &pinErr, nil); code != 0 {
+			t.Fatalf("pin-cert code=%d stderr=%q", code, pinErr.String())
+		}
+
+		env := map[string]string{
+			"UNIFI_NETWORK_URL":              srv.URL,
+			"UNIFI_NETWORK_API_KEY":          testAPIKey,
+			"UNIFI_NETWORK_WRITE_KEY":        testWritKey,
+			"UNIFI_NETWORK_PINNED_CERT_FILE": pinPath,
+			"UNIFI_MCP_UNSAFE_DIRECT_WRITES": unsafeDirectConfirmation,
+		}
+		var docOut, docErr bytes.Buffer
+		code := run(context.Background(), []string{"doctor", "--unsafe-direct-writes", "--unsafe-direct-unscoped"}, mapEnv(env), &docOut, &docErr, nil)
+		if code != 1 {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, docOut.String(), docErr.String())
+		}
+		out := docOut.String()
+		if !strings.Contains(out, "ok: controller_info:") || !strings.Contains(out, "FAIL: controller_write_auth:") || !strings.Contains(out, "UNIFI_NETWORK_WRITE_KEY") {
+			t.Fatalf("unexpected mode 3 doctor output: %q", out)
+		}
+	})
+
 	t.Run("help lists subcommands and check flag", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		code := run(context.Background(), []string{"--help"}, mapEnv(nil), &stdout, &stderr, nil)

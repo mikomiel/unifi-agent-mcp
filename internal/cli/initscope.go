@@ -148,7 +148,7 @@ func RunInitScope(ctx context.Context, opts InitScopeOptions) int {
 			_, _ = fmt.Fprintf(opts.Stderr, "init-scope: %s\n", err.Error())
 			return 1
 		}
-		if _, err := fmt.Fprintf(opts.Stdout, "wrote starter scope to %s\n", flags.outScope); err != nil {
+		if _, err := fmt.Fprintf(opts.Stderr, "wrote starter scope to %s\n", SanitizeText(flags.outScope, maxSanitizedLen)); err != nil {
 			return 1
 		}
 	} else {
@@ -172,7 +172,7 @@ func RunInitScope(ctx context.Context, opts InitScopeOptions) int {
 			_, _ = fmt.Fprintf(opts.Stderr, "init-scope: %s\n", err.Error())
 			return 1
 		}
-		if _, err := fmt.Fprintf(opts.Stdout, "wrote broker policy template to %s\n", flags.outBrokerPolicy); err != nil {
+		if _, err := fmt.Fprintf(opts.Stderr, "wrote broker policy template to %s\n", SanitizeText(flags.outBrokerPolicy, maxSanitizedLen)); err != nil {
 			return 1
 		}
 		_, _ = fmt.Fprintf(opts.Stderr, "NOTE: Replace placeholder requesters, executor, and executor_sources in %s before loading into privilege-broker.\n", SanitizeText(flags.outBrokerPolicy, maxSanitizedLen))
@@ -369,12 +369,17 @@ func writeSiteZoneTable(w io.Writer, sites []discoveredSite, truncated bool) err
 }
 
 func buildBrokerPolicyTemplate(sites []discoveredSite, targets []policy.RuleTarget) BrokerPolicyTemplate {
+	const maxBrokerLabelLen = 128
 	siteLabels := make(map[string]string, len(sites))
 	zoneLabels := make(map[string]string)
 	for _, s := range sites {
-		siteLabels[s.id] = s.name
+		if label := SanitizeText(s.name, maxBrokerLabelLen); label != "" {
+			siteLabels[s.id] = label
+		}
 		for _, z := range s.zones {
-			zoneLabels[z.id] = z.name
+			if label := SanitizeText(z.name, maxBrokerLabelLen); label != "" {
+				zoneLabels[z.id] = label
+			}
 		}
 	}
 	mirrored := make([]policy.RuleTarget, len(targets))

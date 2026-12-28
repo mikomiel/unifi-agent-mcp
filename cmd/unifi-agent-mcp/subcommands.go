@@ -48,10 +48,14 @@ func dispatchSubcommand(ctx context.Context, args []string, env runtime.Env, std
 					return cli.ServerDoctorTarget{}, nil, err
 				}
 				target := cli.ServerDoctorTarget{
-					BaseURL: cfg.baseURL,
-					CertPEM: cfg.certPEM,
-					ReadAPI: cfg.readAPI,
-					Scope:   cfg.scope,
+					BaseURL:          cfg.baseURL,
+					CertPEM:          cfg.certPEM,
+					ReadAPI:          cfg.readAPI,
+					ReadUsesWriteKey: cfg.writeAPI != nil && cfg.readAPI == cfg.writeAPI,
+					Scope:            cfg.scope,
+				}
+				if cfg.writeAPI != nil && cfg.writeAPI != cfg.readAPI {
+					target.WriteAPI = cfg.writeAPI
 				}
 				if cfg.broker != nil {
 					target.Broker = cfg.broker

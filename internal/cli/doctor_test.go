@@ -495,6 +495,134 @@ func TestRunServerDoctor(t *testing.T) {
 			t.Fatalf("unexpected output: %q", out.String())
 		}
 	})
+
+	t.Run("mode 3 write-key-only uses write-key and base URL hints", func(t *testing.T) {
+		var out bytes.Buffer
+		ctrl401 := &fakeController{
+			getFn: func(_ context.Context, _ string, _ url.Values) (map[string]any, error) {
+				return nil, &unifi.APIError{Code: unifi.CodeAuthFailed, Detail: "unauthorized", HTTPStatus: http.StatusUnauthorized}
+			},
+		}
+		code := cli.RunServerDoctor(t.Context(), cli.ServerDoctorOptions{
+			LoadConfig: func() (cli.ServerDoctorTarget, func(), error) {
+				return cli.ServerDoctorTarget{
+					BaseURL:          "https://controller.example.test/proxy/network/integration",
+					ReadAPI:          ctrl401,
+					ReadUsesWriteKey: true,
+				}, nil, nil
+			},
+			Now:    nowFn,
+			JSON:   true,
+			Stdout: &out,
+		})
+		if code != 1 {
+			t.Fatalf("code=%d, want 1", code)
+		}
+		ic := findCheck(t, decodeReport(t, out.Bytes()), "controller_info")
+		if ic.Status != cli.StatusFail || !strings.Contains(ic.Fix, "UNIFI_NETWORK_WRITE_KEY") || strings.Contains(ic.Fix, "UNIFI_NETWORK_API_KEY") {
+			t.Fatalf("unexpected controller_info fix: %+v", ic)
+		}
+
+		out.Reset()
+		ctrlSites404 := &fakeController{
+			getFn: func(_ context.Context, path string, _ url.Values) (map[string]any, error) {
+				if path == "/v1/info" {
+					return map[string]any{"applicationVersion": "10.0.1"}, nil
+				}
+				return nil, &unifi.APIError{Code: unifi.CodeAPIUnsupported, Detail: "not found", HTTPStatus: http.StatusNotFound}
+			},
+			getAllFn: func(_ context.Context, _ string, _ url.Values) (unifi.PageResult, error) {
+				return unifi.PageResult{}, &unifi.APIError{Code: unifi.CodeAPIUnsupported, Detail: "not found", HTTPStatus: http.StatusNotFound}
+			},
+		}
+		code = cli.RunServerDoctor(t.Context(), cli.ServerDoctorOptions{
+			LoadConfig: func() (cli.ServerDoctorTarget, func(), error) {
+				return cli.ServerDoctorTarget{
+					BaseURL:          "https://controller.example.test/proxy/network/integration",
+					ReadAPI:          ctrlSites404,
+					ReadUsesWriteKey: true,
+				}, nil, nil
+			},
+			Now:    nowFn,
+			JSON:   true,
+			Stdout: &out,
+		})
+		if code != 1 {
+			t.Fatalf("code=%d, want 1", code)
+		}
+		sc := findCheck(t, decodeReport(t, out.Bytes()), "controller_sites")
+		if sc.Status != cli.StatusFail || strings.Contains(sc.Fix, "set UNIFI_NETWORK_URL to") {
+			t.Fatalf("unexpected controller_sites fix: %+v", sc)
+		}
+	})
+
+	t.Run("mode 3 distinct write key checks auth and respects pin failure", func(t *testing.T) {
+		var out bytes.Buffer
+		badWrite := &fakeController{
+			getFn: func(_ context.Context, _ string, _ url.Values) (map[string]any, error) {
+				return nil, &unifi.APIError{Code: unifi.CodeAuthFailed, Detail: "unauthorized", HTTPStatus: http.StatusUnauthorized}
+			},
+		}
+		code := cli.RunServerDoctor(t.Context(), cli.ServerDoctorOptions{
+			LoadConfig: func() (cli.ServerDoctorTarget, func(), error) {
+				return cli.ServerDoctorTarget{
+					BaseURL:  "https://controller.example.test/proxy/network/integration",
+					ReadAPI:  healthyController(),
+					WriteAPI: badWrite,
+				}, nil, nil
+			},
+			Now:    nowFn,
+			JSON:   true,
+			Stdout: &out,
+		})
+		if code != 1 {
+			t.Fatalf("code=%d, want 1", code)
+		}
+		rep := decodeReport(t, out.Bytes())
+		if findCheck(t, rep, "controller_info").Status != cli.StatusOK {
+			t.Fatalf("expected controller_info ok: %+v", rep.Checks)
+		}
+		wc := findCheck(t, rep, "controller_write_auth")
+		if wc.Status != cli.StatusFail || !strings.Contains(wc.Fix, "UNIFI_NETWORK_WRITE_KEY") {
+			t.Fatalf("unexpected controller_write_auth: %+v", wc)
+		}
+
+		out.Reset()
+		code = cli.RunServerDoctor(t.Context(), cli.ServerDoctorOptions{
+			LoadConfig: func() (cli.ServerDoctorTarget, func(), error) {
+				return cli.ServerDoctorTarget{
+					BaseURL:  "https://controller.example.test/proxy/network/integration",
+					ReadAPI:  healthyController(),
+					WriteAPI: healthyController(),
+				}, nil, nil
+			},
+			Now:    nowFn,
+			JSON:   true,
+			Stdout: &out,
+		})
+		if code != 0 || findCheck(t, decodeReport(t, out.Bytes()), "controller_write_auth").Status != cli.StatusOK {
+			t.Fatalf("expected ok write auth: code=%d out=%s", code, out.String())
+		}
+
+		out.Reset()
+		expiredPin := makeCertPEM(t, fixedNow.Add(-48*time.Hour), fixedNow.Add(-time.Hour))
+		code = cli.RunServerDoctor(t.Context(), cli.ServerDoctorOptions{
+			LoadConfig: func() (cli.ServerDoctorTarget, func(), error) {
+				return cli.ServerDoctorTarget{
+					BaseURL:  "https://controller.example.test/proxy/network/integration",
+					CertPEM:  expiredPin,
+					ReadAPI:  healthyController(),
+					WriteAPI: healthyController(),
+				}, nil, nil
+			},
+			Now:    nowFn,
+			JSON:   true,
+			Stdout: &out,
+		})
+		if code != 1 || findCheck(t, decodeReport(t, out.Bytes()), "controller_write_auth").Status != cli.StatusNotChecked {
+			t.Fatalf("expected not_checked on expired pin: code=%d out=%s", code, out.String())
+		}
+	})
 }
 
 func TestRunExecutorDoctor(t *testing.T) {

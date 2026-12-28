@@ -87,11 +87,13 @@ type Report struct {
 
 // ServerDoctorTarget holds the validated dependencies inspected by unifi-agent-mcp doctor.
 type ServerDoctorTarget struct {
-	BaseURL string
-	CertPEM string
-	ReadAPI ControllerAPI
-	Scope   *policy.PolicyScope
-	Broker  ServerBrokerAPI
+	BaseURL          string
+	CertPEM          string
+	ReadAPI          ControllerAPI
+	WriteAPI         ControllerAPI
+	ReadUsesWriteKey bool
+	Scope            *policy.PolicyScope
+	Broker           ServerBrokerAPI
 }
 
 // ServerDoctorOptions configures RunServerDoctor.
@@ -166,7 +168,7 @@ func ParseDoctorFlags(name string, args []string, allowDirect bool) (DoctorFlags
 }
 
 // RunServerDoctor executes all preflight checks for unifi-agent-mcp and writes the report.
-// Exit codes: 0 (no failures; warnings allowed), 1 (runtime failure), 2 (config failure or write error).
+// Exit codes: 0 (no failures; warnings allowed), 1 (runtime or output write failure), 2 (config failure).
 func RunServerDoctor(ctx context.Context, opts ServerDoctorOptions) int {
 	nowFn := resolveNow(opts.Now)
 	var checks []Check
@@ -214,8 +216,11 @@ func RunServerDoctor(ctx context.Context, opts ServerDoctorOptions) int {
 			if target.Scope != nil {
 				checks = append(checks, notChecked("scope_uuids", "tls_pin"))
 			}
+			if target.WriteAPI != nil {
+				checks = append(checks, notChecked("controller_write_auth", "tls_pin"))
+			}
 		} else {
-			infoCheck, ctrlVersion := checkControllerInfo(ctx, target.ReadAPI, target.BaseURL, false)
+			infoCheck, ctrlVersion := checkControllerInfo(ctx, target.ReadAPI, target.BaseURL, target.ReadUsesWriteKey)
 			checks = append(checks, infoCheck)
 			if infoCheck.Status == StatusFail {
 				checks = append(checks,
@@ -226,7 +231,7 @@ func RunServerDoctor(ctx context.Context, opts ServerDoctorOptions) int {
 					checks = append(checks, notChecked("scope_uuids", "controller_info"))
 				}
 			} else {
-				sitesCheck, sitesPage := checkControllerSites(ctx, target.ReadAPI, ctrlVersion)
+				sitesCheck, sitesPage := checkControllerSites(ctx, target.ReadAPI, target.BaseURL, ctrlVersion, target.ReadUsesWriteKey)
 				checks = append(checks, sitesCheck)
 				if sitesCheck.Status == StatusFail {
 					checks = append(checks, notChecked("v11_endpoints", "controller_sites"))
@@ -243,6 +248,9 @@ func RunServerDoctor(ctx context.Context, opts ServerDoctorOptions) int {
 						checks = append(checks, checkScopeUUIDs(ctx, target.ReadAPI, target.Scope, sitesPage))
 					}
 				}
+			}
+			if target.WriteAPI != nil {
+				checks = append(checks, checkControllerWriteAuth(ctx, target.WriteAPI, target.BaseURL))
 			}
 		}
 
@@ -268,7 +276,7 @@ func RunServerDoctor(ctx context.Context, opts ServerDoctorOptions) int {
 }
 
 // RunExecutorDoctor executes all preflight checks for unifi-firewall-executor and writes the report.
-// Exit codes: 0 (no failures; warnings allowed), 1 (runtime failure), 2 (config failure or write error).
+// Exit codes: 0 (no failures; warnings allowed), 1 (runtime or output write failure), 2 (config failure).
 func RunExecutorDoctor(ctx context.Context, opts ExecutorDoctorOptions) int {
 	nowFn := resolveNow(opts.Now)
 	var checks []Check
@@ -520,22 +528,42 @@ func checkControllerInfo(ctx context.Context, api ControllerAPI, baseURL string,
 	}, ctrlVer
 }
 
-func checkControllerSites(ctx context.Context, api ControllerAPI, ctrlVersion string) (Check, unifi.PageResult) {
+func checkControllerWriteAuth(ctx context.Context, api ControllerAPI, baseURL string) Check {
+	if _, err := api.Get(ctx, "/v1/info", nil); err != nil {
+		return Check{
+			Name:   "controller_write_auth",
+			Status: StatusFail,
+			Detail: safeAPIError(err, "controller write-key /v1/info request failed"),
+			Fix:    controllerFixHint(err, baseURL, true),
+		}
+	}
+	return Check{
+		Name:   "controller_write_auth",
+		Status: StatusOK,
+		Detail: "write API key authenticated against /v1/info",
+	}
+}
+
+func checkControllerSites(ctx context.Context, api ControllerAPI, baseURL, ctrlVersion string, writeKey bool) (Check, unifi.PageResult) {
 	sitesPage, err := api.GetAll(ctx, "/v1/sites", nil)
 	if err != nil {
 		return Check{
 			Name:   "controller_sites",
 			Status: StatusFail,
 			Detail: safeAPIError(err, "controller /v1/sites request failed"),
-			Fix:    controllerFixHint(err, "", false),
+			Fix:    controllerFixHint(err, baseURL, writeKey),
 		}, unifi.PageResult{}
 	}
 	if len(sitesPage.Items) == 0 {
+		fix := "verify the Viewer API key has access to at least one UniFi site"
+		if writeKey {
+			fix = "verify UNIFI_NETWORK_WRITE_KEY has access to at least one UniFi site"
+		}
 		return Check{
 			Name:   "controller_sites",
 			Status: StatusFail,
 			Detail: "controller returned 0 sites",
-			Fix:    "verify the Viewer API key has access to at least one UniFi site",
+			Fix:    fix,
 		}, sitesPage
 	}
 	detail := fmt.Sprintf("%d site(s) visible", len(sitesPage.Items))
