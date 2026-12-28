@@ -10,21 +10,18 @@
 # Non-Swarm Docker Compose ignores uid/gid/mode fields on file-based secrets,
 # so set ownership and permissions on ./secrets/viewer.key on the host.
 #
-# Bind trade-off:
-#   cmd/unifi-agent-mcp/config.go rejects non-loopback HTTP binds unless
-#   UNIFI_MCP_ALLOW_UNAUTHENTICATED=1 is set explicitly. On a bridge network,
-#   publishing 127.0.0.1:8080:8080 forwards host loopback traffic to the
-#   container's eth0 interface rather than container loopback, so the process
-#   inside the container must bind 0.0.0.0 with UNIFI_MCP_ALLOW_UNAUTHENTICATED=1
-#   while host-side binding 127.0.0.1:8080 keeps admission on host loopback.
-#   Do NOT remove the 127.0.0.1: prefix without an external TLS/auth proxy or
-#   container-aware host firewall allowlist.
-#
-#   Alternative: set `network_mode: host`, remove `ports:`, set
-#   UNIFI_MCP_HOST: "127.0.0.1", and omit UNIFI_MCP_ALLOW_UNAUTHENTICATED so
-#   config.go enforces loopback-only binding directly.
+# Network admission:
+#   Uses `network_mode: host` with UNIFI_MCP_HOST=127.0.0.1 so config.go keeps
+#   requireLoopback=true and installs the loopback-only host check. Do NOT bind
+#   an unauthenticated listener to 0.0.0.0 on a shared Docker bridge network:
+#   other containers on that bridge can reach the container IP directly,
+#   bypassing host-loopback published port rules. On macOS/Windows Docker
+#   Desktop, prefer native `uvx unifi-agent-mcp` over stdio, or place an
+#   authenticating TLS proxy in front on a dedicated `internal: true` network.
 #
 # Mode 1 refuses write keys and MCP bearer tokens at startup (exit code 2).
+# Note: `restart: unless-stopped` retries exit code 2 (config errors); run
+# `docker compose run --rm unifi-readonly-mcp --check` before starting.
 # Health check: GET http://127.0.0.1:8080/health from the host (minimal static
 # images omit shell/curl, so no in-container healthcheck command is configured).
 
@@ -37,17 +34,15 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:8080:8080"
+    network_mode: host
     environment:
       UNIFI_NETWORK_URL: "https://controller.example.test/proxy/network/integration"
       UNIFI_NETWORK_PINNED_CERT_FILE: "/etc/unifi-agent-mcp/controller-cert.pem"
       UNIFI_NETWORK_TIMEOUT_SECONDS: "10"
       UNIFI_NETWORK_API_KEY_FILE: "/run/secrets/unifi_viewer_key"
       UNIFI_MCP_TRANSPORT: "streamable-http"
-      UNIFI_MCP_HOST: "0.0.0.0"
+      UNIFI_MCP_HOST: "127.0.0.1"
       UNIFI_MCP_PORT: "8080"
-      UNIFI_MCP_ALLOW_UNAUTHENTICATED: "1"
       # Optional read-only Gateway OS SSH (disabled by default; adds 7 tools for
       # 18 total). Requires an OpenSSH client (`ssh`) in the image, a dedicated
       # read-only SSH account/key, and a pre-verified known_hosts file (zero

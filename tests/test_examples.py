@@ -56,6 +56,33 @@ def _parse_compose_top_level(text: str) -> dict[str, dict[str, list[str]]]:
     return top
 
 
+def _parse_compose_env(lines: list[str]) -> dict[str, str]:
+    env: dict[str, str] = {}
+    in_env = False
+    for line in lines:
+        if line == "environment:":
+            in_env = True
+            continue
+        if in_env:
+            if line.startswith("-") or line.endswith(":"):
+                in_env = False
+                continue
+            key, sep, val = line.partition(":")
+            if sep:
+                env[key.strip()] = val.strip().strip('"')
+    return env
+
+
+def _parse_quadlet_env(lines: list[str]) -> dict[str, str]:
+    env: dict[str, str] = {}
+    for line in lines:
+        if line.startswith("Environment="):
+            key, sep, val = line.removeprefix("Environment=").partition("=")
+            if sep:
+                env[key.strip()] = val.strip()
+    return env
+
+
 def _assert_synthetic_hosts(text: str) -> None:
     assert not PRIVATE_IPV4_RE.search(text)
     for url in URL_RE.findall(text):
@@ -216,6 +243,8 @@ def test_example_readonly_container_templates_stay_least_privilege() -> None:
         assert "@sha256:" in text
         _assert_synthetic_hosts(text)
         active = "\n".join(_active_lines(text))
+        assert "0.0.0.0" not in active
+        assert "UNIFI_MCP_ALLOW_UNAUTHENTICATED" not in active
         assert "UNIFI_NETWORK_WRITE_KEY" not in active
         assert "UNIFI_MCP_READ_TOKEN" not in active
         assert "UNIFI_MCP_REQUEST_TOKEN" not in active
@@ -226,7 +255,6 @@ def test_example_readonly_container_templates_stay_least_privilege() -> None:
         assert "/run/secrets/unifi_viewer_key" in active
         assert "UNIFI_NETWORK_PINNED_CERT_FILE" in active
         assert ":ro" in active
-        assert "127.0.0.1:8080:8080" in active
         for var in (
             "UNIFI_GATEWAY_SSH_HOST",
             "UNIFI_GATEWAY_SSH_USER",
@@ -239,20 +267,32 @@ def test_example_readonly_container_templates_stay_least_privilege() -> None:
     assert list(compose["services"]) == ["unifi-readonly-mcp"]
     svc_lines = compose["services"]["unifi-readonly-mcp"]
     _assert_compose_service_hardening(svc_lines)
-    svc_text = "\n".join(svc_lines)
-    assert 'UNIFI_MCP_HOST: "0.0.0.0"' in svc_text
-    assert 'UNIFI_MCP_ALLOW_UNAUTHENTICATED: "1"' in svc_text
+    assert "network_mode: host" in svc_lines
+    assert not any(line.startswith("ports:") for line in svc_lines)
+    svc_env = _parse_compose_env(svc_lines)
+    assert svc_env["UNIFI_MCP_HOST"] == "127.0.0.1"
+    assert (
+        svc_env["UNIFI_NETWORK_URL"]
+        == "https://controller.example.test/proxy/network/integration"
+    )
     assert "file: ./secrets/viewer.key" in "\n".join(
         compose["secrets"]["unifi_viewer_key"]
     )
 
     sections = _parse_quadlet_sections(quadlet_text)
     _assert_quadlet_hardening(sections)
-    container_text = "\n".join(sections["Container"])
-    assert "Environment=UNIFI_MCP_HOST=0.0.0.0" in container_text
-    assert "Environment=UNIFI_MCP_ALLOW_UNAUTHENTICATED=1" in container_text
-    assert "PublishPort=127.0.0.1:8080:8080" in container_text
-    assert "Secret=unifi_viewer_key," in container_text
+    container = sections["Container"]
+    assert "Network=host" in container
+    assert not any(line.startswith("PublishPort=") for line in container)
+    q_env = _parse_quadlet_env(container)
+    assert q_env["UNIFI_MCP_HOST"] == "127.0.0.1"
+    assert (
+        q_env["UNIFI_NETWORK_URL"]
+        == "https://controller.example.test/proxy/network/integration"
+    )
+    assert "Secret=unifi_viewer_key," in "\n".join(container)
+    assert "systemctl --user daemon-reload" in quadlet_text
+    assert "systemctl --user start unifi-readonly-mcp" in quadlet_text
 
 
 def test_example_mode2_container_templates_separate_privileges() -> None:
@@ -270,6 +310,12 @@ def test_example_mode2_container_templates_separate_privileges() -> None:
         assert "@sha256:" in text
         _assert_synthetic_hosts(text)
 
+    assert "systemctl --user daemon-reload" in mcp_quadlet_text
+    assert "systemctl --user start unifi-firewall-mcp" in mcp_quadlet_text
+    assert "systemctl --user daemon-reload" in exec_quadlet_text
+    assert "systemctl --user start unifi-firewall-executor" in exec_quadlet_text
+    assert "docker compose run --rm --no-deps" in compose_text
+
     compose = _parse_compose_top_level(compose_text)
     assert set(compose["services"]) == {
         "unifi-firewall-mcp",
@@ -280,6 +326,12 @@ def test_example_mode2_container_templates_separate_privileges() -> None:
     )
     assert "file: ./secrets/mcp-client.key" in "\n".join(
         compose["secrets"]["mcp_client_key"]
+    )
+    assert "file: ./secrets/mcp-read.token" in "\n".join(
+        compose["secrets"]["mcp_read_token"]
+    )
+    assert "file: ./secrets/mcp-request.token" in "\n".join(
+        compose["secrets"]["mcp_request_token"]
     )
     assert "file: ./secrets/write.key" in "\n".join(
         compose["secrets"]["unifi_write_key"]
@@ -303,16 +355,40 @@ def test_example_mode2_container_templates_separate_privileges() -> None:
     mcp_q_text = "\n".join(mcp_quadlet["Container"])
     exec_q_text = "\n".join(exec_quadlet["Container"])
 
+    assert "network_mode: host" in mcp_compose
+    assert not any(line.startswith("ports:") for line in mcp_compose)
+    assert "Network=host" in mcp_quadlet["Container"]
+    assert not any(
+        line.startswith("PublishPort=") for line in mcp_quadlet["Container"]
+    )
+
+    mcp_envs = (
+        _parse_compose_env(mcp_compose),
+        _parse_quadlet_env(mcp_quadlet["Container"]),
+    )
+    exec_envs = (
+        _parse_compose_env(exec_compose),
+        _parse_quadlet_env(exec_quadlet["Container"]),
+    )
+    for env in mcp_envs:
+        assert env["UNIFI_MCP_HOST"] == "127.0.0.1"
+        assert env["UNIFI_BROKER_URL"] == "https://broker.example.test"
+        assert (
+            env["UNIFI_NETWORK_URL"]
+            == "https://controller.example.test/proxy/network/integration"
+        )
+        assert env["UNIFI_MCP_READ_TOKEN_FILE"] == "/run/secrets/mcp_read_token"
+        assert env["UNIFI_MCP_REQUEST_TOKEN_FILE"] == "/run/secrets/mcp_request_token"
+        assert "UNIFI_MCP_ALLOW_UNAUTHENTICATED" not in env
+        assert "UNIFI_MCP_ISOLATED_APPROVAL" not in env
+
     for text in (mcp_compose_text, mcp_q_text):
+        assert "0.0.0.0" not in text
         assert "/run/secrets/unifi_viewer_key" in text
         assert "mcp-client.crt" in text
         assert "/run/secrets/mcp_client_key" in text
-        assert "https://broker.example.test" in text
-        assert "https://controller.example.test/proxy/network/integration" in text
         assert "UNIFI_FIREWALL_SCOPE_FILE" in text
         assert "UNIFI_BROKER_CA_FILE" in text
-        assert "UNIFI_MCP_ISOLATED_APPROVAL" in text
-        assert "UNIFI_MCP_ALLOW_UNAUTHENTICATED" in text
         for forbidden in (
             "UNIFI_NETWORK_WRITE_KEY",
             "write.key",
@@ -322,14 +398,25 @@ def test_example_mode2_container_templates_separate_privileges() -> None:
             "executor_client_key",
             "UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE",
             "broker-signing.pub",
-            "UNIFI_MCP_READ_TOKEN",
-            "UNIFI_MCP_REQUEST_TOKEN",
+            "UNIFI_MCP_ALLOW_UNAUTHENTICATED",
+            "UNIFI_MCP_ISOLATED_APPROVAL",
             "unifi-firewall-executor",
         ):
             assert forbidden not in text, f"unexpected {forbidden} in firewall-mcp"
 
     assert "mcp-client.key" in mcp_quadlet_text
     assert "viewer.key" in mcp_quadlet_text
+    assert "mcp-read.token" in mcp_quadlet_text
+    assert "mcp-request.token" in mcp_quadlet_text
+
+    for env in exec_envs:
+        assert env["UNIFI_BROKER_URL"] == "https://broker.example.test"
+        assert (
+            env["UNIFI_NETWORK_URL"]
+            == "https://controller.example.test/proxy/network/integration"
+        )
+        assert env["UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS"] == "5"
+        assert env["UNIFI_BROKER_EXECUTOR_IDENTITY"] == "unifi-firewall-executor"
 
     for text in (exec_compose_text, exec_q_text):
         assert "/run/secrets/unifi_write_key" in text
@@ -337,12 +424,8 @@ def test_example_mode2_container_templates_separate_privileges() -> None:
         assert "/run/secrets/executor_client_key" in text
         assert "UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE" in text
         assert "broker-signing.pub" in text
-        assert "UNIFI_BROKER_EXECUTOR_IDENTITY" in text
-        assert "UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS" in text
         assert "UNIFI_FIREWALL_SCOPE_FILE" in text
         assert "UNIFI_BROKER_CA_FILE" in text
-        assert "https://broker.example.test" in text
-        assert "https://controller.example.test/proxy/network/integration" in text
         for forbidden in (
             "UNIFI_NETWORK_API_KEY",
             "viewer.key",
@@ -350,6 +433,10 @@ def test_example_mode2_container_templates_separate_privileges() -> None:
             "mcp-client.crt",
             "mcp-client.key",
             "mcp_client_key",
+            "mcp-read.token",
+            "mcp-request.token",
+            "mcp_read_token",
+            "mcp_request_token",
             "UNIFI_MCP_",
         ):
             assert forbidden not in text, f"unexpected {forbidden} in executor"

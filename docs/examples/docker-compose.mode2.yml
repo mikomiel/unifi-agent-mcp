@@ -1,7 +1,8 @@
 # Split-privilege Mode 2 UniFi firewall stack (Docker Compose).
-# Pairs the approval-request MCP endpoint (Viewer API key + requester mTLS)
-# with the isolated executor daemon (Site Admin write key + executor mTLS +
-# Ed25519 broker signing public key).
+# Pairs the bearer-authenticated loopback approval-request MCP endpoint
+# (Viewer API key + requester mTLS + distinct MCP bearer tokens) with the
+# isolated executor daemon (Site Admin write key + executor mTLS + Ed25519
+# broker signing public key).
 #
 # Expected host layout next to this file:
 #   ./scope.json                  (chmod 0644; synchronized with broker policy)
@@ -12,6 +13,8 @@
 #   ./certs/executor-client.crt   (chmod 0644; executor cert, CN != requester)
 #   ./secrets/viewer.key          (chown 65532:65532, chmod 0400)
 #   ./secrets/mcp-client.key      (chown 65532:65532, chmod 0400)
+#   ./secrets/mcp-read.token      (chown 65532:65532, chmod 0400; >= 32 chars)
+#   ./secrets/mcp-request.token   (chown 65532:65532, chmod 0400; >= 32 chars, distinct)
 #   ./secrets/write.key           (chown 65532:65532, chmod 0400)
 #   ./secrets/executor-client.key (chown 65532:65532, chmod 0400)
 #
@@ -21,8 +24,9 @@
 # non-root UIDs/GIDs matching each secret's owner.
 #
 # Note: Docker Compose `restart: unless-stopped` retries exit code 2 (config
-# errors). Run each service with `--check` before starting. Both services are
-# independent and never communicate directly (no depends_on).
+# errors) and exit code 0. Run each service with `--check` before starting. Both
+# services are independent and never communicate directly (no depends_on).
+# Place a TLS reverse proxy in front of 127.0.0.1:8958 for remote clients.
 # Health check (MCP): GET http://127.0.0.1:8958/health from the host.
 
 services:
@@ -34,32 +38,20 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
-    # Bridge port forwarding targets container eth0, not container loopback, so
-    # UNIFI_MCP_HOST=0.0.0.0 + UNIFI_MCP_ALLOW_UNAUTHENTICATED=1 is paired with
-    # host-loopback publishing 127.0.0.1:8958:8958. Place a TLS/auth proxy in
-    # front for remote clients; Docker published ports bypass host INPUT rules,
-    # so restrict non-loopback publishing with DOCKER-USER (or host firewall) rules.
-    ports:
-      - "127.0.0.1:8958:8958"
+    # Bearer-token loopback mode binds host loopback directly (requireLoopback=true)
+    # so sibling bridge containers cannot bypass admission.
+    network_mode: host
     environment:
       UNIFI_NETWORK_URL: "https://controller.example.test/proxy/network/integration"
       UNIFI_NETWORK_PINNED_CERT_FILE: "/etc/unifi-agent-mcp/controller-cert.pem"
       UNIFI_NETWORK_TIMEOUT_SECONDS: "10"
       UNIFI_NETWORK_API_KEY_FILE: "/run/secrets/unifi_viewer_key"
       UNIFI_FIREWALL_SCOPE_FILE: "/etc/unifi-agent-mcp/scope.json"
-      # Isolated approval mode disables MCP bearer tokens; enforce admission
-      # externally.
-      UNIFI_MCP_ISOLATED_APPROVAL: "1"
-      UNIFI_MCP_ALLOW_UNAUTHENTICATED: "1"
       UNIFI_MCP_TRANSPORT: "streamable-http"
-      UNIFI_MCP_HOST: "0.0.0.0"
+      UNIFI_MCP_HOST: "127.0.0.1"
       UNIFI_MCP_PORT: "8958"
-      # Alternative bearer-token loopback mode (requires `network_mode: host`,
-      # no `ports:`, UNIFI_MCP_ISOLATED_APPROVAL="0", UNIFI_MCP_HOST="127.0.0.1",
-      # and omitting UNIFI_MCP_ALLOW_UNAUTHENTICATED; tokens must be >= 32 chars
-      # and distinct):
-      # UNIFI_MCP_READ_TOKEN_FILE: "/run/secrets/mcp_read_token"
-      # UNIFI_MCP_REQUEST_TOKEN_FILE: "/run/secrets/mcp_request_token"
+      UNIFI_MCP_READ_TOKEN_FILE: "/run/secrets/mcp_read_token"
+      UNIFI_MCP_REQUEST_TOKEN_FILE: "/run/secrets/mcp_request_token"
       UNIFI_BROKER_URL: "https://broker.example.test"
       UNIFI_BROKER_CLIENT_CERT_FILE: "/etc/unifi-agent-mcp/mcp-client.crt"
       UNIFI_BROKER_CLIENT_KEY_FILE: "/run/secrets/mcp_client_key"
@@ -72,6 +64,8 @@ services:
     secrets:
       - unifi_viewer_key
       - mcp_client_key
+      - mcp_read_token
+      - mcp_request_token
 
   unifi-firewall-executor:
     # Pin by digest in production: @sha256:<digest>
@@ -89,7 +83,10 @@ services:
       UNIFI_NETWORK_TIMEOUT_SECONDS: "10"
       UNIFI_NETWORK_WRITE_KEY_FILE: "/run/secrets/unifi_write_key"
       UNIFI_FIREWALL_SCOPE_FILE: "/etc/unifi-agent-mcp/scope.json"
-      # Polling interval in seconds (1..60); omit for one-shot queue drain.
+      # Polling interval in seconds (1..60) for daemon mode. Keep this set under
+      # `restart: unless-stopped` (Compose restarts even after exit status 0).
+      # For a one-shot queue drain, use `restart: "no"` or run:
+      #   docker compose run --rm --no-deps -e UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS= unifi-firewall-executor
       UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS: "5"
       UNIFI_BROKER_URL: "https://broker.example.test"
       UNIFI_BROKER_EXECUTOR_IDENTITY: "unifi-firewall-executor"
@@ -112,6 +109,10 @@ secrets:
     file: ./secrets/viewer.key
   mcp_client_key:
     file: ./secrets/mcp-client.key
+  mcp_read_token:
+    file: ./secrets/mcp-read.token
+  mcp_request_token:
+    file: ./secrets/mcp-request.token
   unifi_write_key:
     file: ./secrets/write.key
   executor_client_key:

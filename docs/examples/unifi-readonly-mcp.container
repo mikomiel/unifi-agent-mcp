@@ -1,6 +1,8 @@
 # Podman Quadlet unit for hardened read-only Mode 1 UniFi Network MCP server.
-# Install to /etc/containers/systemd/ (rootful) or ~/.config/containers/systemd/
-# (rootless), then run `systemctl daemon-reload && systemctl start unifi-readonly-mcp`.
+# Rootful (/etc/containers/systemd/):
+#   sudo systemctl daemon-reload && sudo systemctl start unifi-readonly-mcp
+# Rootless (~/.config/containers/systemd/):
+#   systemctl --user daemon-reload && systemctl --user start unifi-readonly-mcp
 #
 # Holds ONLY the read-only Viewer API key; exposes 11 diagnostic tools
 # (18 with optional Gateway OS SSH) and no write tools.
@@ -12,15 +14,11 @@
 # uses a system-trusted CA. On SELinux-enforcing hosts, append `,z` to shared
 # Volume= mounts.
 #
-# Bind trade-off:
-#   cmd/unifi-agent-mcp/config.go rejects non-loopback HTTP binds unless
-#   UNIFI_MCP_ALLOW_UNAUTHENTICATED=1 is set explicitly. On a bridge network,
-#   PublishPort=127.0.0.1:8080:8080 forwards host loopback traffic to the
-#   container's eth0 interface rather than container loopback, so the process
-#   inside the container binds 0.0.0.0 with UNIFI_MCP_ALLOW_UNAUTHENTICATED=1
-#   while host-side binding 127.0.0.1:8080 keeps admission on host loopback.
-#   Alternative: set Network=host, remove PublishPort=, set
-#   UNIFI_MCP_HOST=127.0.0.1, and omit UNIFI_MCP_ALLOW_UNAUTHENTICATED.
+# Network admission:
+#   Uses Network=host with UNIFI_MCP_HOST=127.0.0.1 so config.go keeps
+#   requireLoopback=true and installs the loopback-only host check. Do NOT bind
+#   an unauthenticated listener to 0.0.0.0 on a shared bridge network, where
+#   sibling containers can reach the container IP directly.
 [Unit]
 Description=UniFi read-only Network MCP server (Quadlet)
 After=network-online.target
@@ -35,15 +33,14 @@ Group=65532
 ReadOnly=true
 DropCapability=ALL
 NoNewPrivileges=true
-PublishPort=127.0.0.1:8080:8080
+Network=host
 Environment=UNIFI_NETWORK_URL=https://controller.example.test/proxy/network/integration
 Environment=UNIFI_NETWORK_PINNED_CERT_FILE=/etc/unifi-agent-mcp/controller-cert.pem
 Environment=UNIFI_NETWORK_TIMEOUT_SECONDS=10
 Environment=UNIFI_NETWORK_API_KEY_FILE=/run/secrets/unifi_viewer_key
 Environment=UNIFI_MCP_TRANSPORT=streamable-http
-Environment=UNIFI_MCP_HOST=0.0.0.0
+Environment=UNIFI_MCP_HOST=127.0.0.1
 Environment=UNIFI_MCP_PORT=8080
-Environment=UNIFI_MCP_ALLOW_UNAUTHENTICATED=1
 Volume=/etc/unifi-agent-mcp/controller-cert.pem:/etc/unifi-agent-mcp/controller-cert.pem:ro
 Secret=unifi_viewer_key,type=mount,target=/run/secrets/unifi_viewer_key,uid=65532,gid=65532,mode=0400
 
