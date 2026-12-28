@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/mikomiel/unifi-agent-mcp/internal/broker"
+	"github.com/mikomiel/unifi-agent-mcp/internal/cli"
+	"github.com/mikomiel/unifi-agent-mcp/internal/diagnostics"
 	"github.com/mikomiel/unifi-agent-mcp/internal/firewall"
 	"github.com/mikomiel/unifi-agent-mcp/internal/gatewayssh"
 	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
@@ -38,6 +40,14 @@ var (
 		"UNIFI_NETWORK_WRITE_KEY",
 		"UNIFI_NETWORK_WRITE_KEY_FILE",
 	}
+	gatewaySSHEnvVars = []string{
+		"UNIFI_GATEWAY_SSH_HOST",
+		"UNIFI_GATEWAY_SSH_USER",
+		"UNIFI_GATEWAY_SSH_PORT",
+		"UNIFI_GATEWAY_SSH_KEY_FILE",
+		"UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE",
+		"UNIFI_GATEWAY_SSH_TIMEOUT_SECONDS",
+	}
 )
 
 type serverMode int
@@ -53,12 +63,14 @@ type cliFlags struct {
 	showVersion          bool
 	showHelp             bool
 	check                bool
+	demo                 bool
 	unsafeDirectWrites   bool
 	unsafeDirectUnscoped bool
 }
 
 type loadedConfig struct {
 	mode             serverMode
+	demo             bool
 	unscoped         bool
 	scopeLoaded      bool
 	scope            *policy.PolicyScope
@@ -74,6 +86,7 @@ type loadedConfig struct {
 	requestTokenHash [sha256.Size]byte
 	readAPI          *unifi.Client
 	writeAPI         *unifi.Client
+	diagAPI          diagnostics.API
 	ctrl             *firewall.Controller
 	broker           *broker.Client
 	gatewaySSH       *gatewayssh.Client
@@ -96,10 +109,11 @@ func parseCLI(args []string) (cliFlags, string, error) {
 	var out bytes.Buffer
 	fs.SetOutput(&out)
 	fs.Usage = func() {
-		fmt.Fprintf(&out, "Usage: %s [--version] [--help] [--check] [--unsafe-direct-writes] [--unsafe-direct-unscoped]\n", binaryName)
+		fmt.Fprintf(&out, "Usage: %s [--version] [--help] [--check] [--demo] [--unsafe-direct-writes] [--unsafe-direct-unscoped]\n", binaryName)
 		fmt.Fprintf(&out, "       %s doctor [--json] [--unsafe-direct-writes] [--unsafe-direct-unscoped]\n", binaryName)
 		fmt.Fprintf(&out, "       %s pin-cert --url <https-url> --out <path> [--yes] [--timeout <1..60>]\n", binaryName)
-		fmt.Fprintf(&out, "       %s init-scope [--out-scope <path>] [--out-broker-policy <path>] [--site-id <uuid> --source-zone <uuid> --destination-zone <uuid>]\n\n", binaryName)
+		fmt.Fprintf(&out, "       %s init-scope [--out-scope <path>] [--out-broker-policy <path>] [--site-id <uuid> --source-zone <uuid> --destination-zone <uuid>]\n", binaryName)
+		fmt.Fprintf(&out, "       %s check-update [--json]\n\n", binaryName)
 		fmt.Fprintln(&out, "MCP server for UniFi Network inspection and firewall requests.")
 		fmt.Fprintln(&out, "Configuration comes from the environment. See https://github.com/mikomiel/unifi-agent-mcp#readme")
 		fmt.Fprintln(&out, "\nOptions:")
@@ -108,6 +122,7 @@ func parseCLI(args []string) (cliFlags, string, error) {
 	var parsed cliFlags
 	fs.BoolVar(&parsed.showVersion, "version", false, "print the version and exit")
 	fs.BoolVar(&parsed.check, "check", false, "validate environment configuration offline and exit")
+	fs.BoolVar(&parsed.demo, "demo", false, "serve read-only synthetic UniFi Network 11 demo data with no controller connection")
 	fs.BoolVar(&parsed.unsafeDirectWrites, "unsafe-direct-writes", false, "enable direct firewall writes without approval (requires UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK)")
 	fs.BoolVar(&parsed.unsafeDirectUnscoped, "unsafe-direct-unscoped", false, "allow direct writes without site/zone scope limits (requires --unsafe-direct-writes)")
 	if err := fs.Parse(args); err != nil {
@@ -121,6 +136,18 @@ func parseCLI(args []string) (cliFlags, string, error) {
 	}
 	if parsed.check && parsed.showVersion {
 		return cliFlags{}, "", runtime.NewConfigError(unifi.CodeMCPConfig, "--check", "cannot be combined with --version")
+	}
+	if parsed.demo {
+		switch {
+		case parsed.showVersion:
+			return cliFlags{}, "", runtime.NewConfigError(unifi.CodeMCPConfig, "--demo", "cannot be combined with --version")
+		case parsed.check:
+			return cliFlags{}, "", runtime.NewConfigError(unifi.CodeMCPConfig, "--demo", "cannot be combined with --check")
+		case parsed.unsafeDirectWrites:
+			return cliFlags{}, "", runtime.NewConfigError(unifi.CodeMCPConfig, "--demo", "cannot be combined with --unsafe-direct-writes")
+		case parsed.unsafeDirectUnscoped:
+			return cliFlags{}, "", runtime.NewConfigError(unifi.CodeMCPConfig, "--demo", "cannot be combined with --unsafe-direct-unscoped")
+		}
 	}
 	return parsed, "", nil
 }
@@ -163,6 +190,8 @@ func loadConfig(flags cliFlags, env runtime.Env) (loadedConfig, error) {
 	scopePath := strings.TrimSpace(runtime.EnvGet(env, "UNIFI_FIREWALL_SCOPE_FILE"))
 	var cfg loadedConfig
 	switch {
+	case flags.demo:
+		cfg, err = loadDemoConfig(env, isolated, allowUnauth, host, port)
 	case flags.unsafeDirectWrites:
 		cfg, err = loadDirectConfig(flags, env, isolated, allowUnauth, host, port, scopePath)
 	case scopePath == "":
@@ -175,6 +204,9 @@ func loadConfig(flags cliFlags, env runtime.Env) (loadedConfig, error) {
 	if err != nil {
 		return loadedConfig{}, err
 	}
+	if cfg.demo {
+		return cfg, nil
+	}
 	sshCfg, sshEnabled, err := gatewayssh.ConfigFromEnv(env)
 	if err != nil {
 		cfg.close()
@@ -184,6 +216,45 @@ func loadConfig(flags cliFlags, env runtime.Env) (loadedConfig, error) {
 		cfg.gatewaySSH = gatewayssh.NewClient(*sshCfg)
 	}
 	return cfg, nil
+}
+
+func loadDemoConfig(env runtime.Env, isolated, allowUnauth bool, host string, port int) (loadedConfig, error) {
+	if strings.TrimSpace(runtime.EnvGet(env, "UNIFI_FIREWALL_SCOPE_FILE")) != "" {
+		return loadedConfig{}, runtime.NewConfigError(unifi.CodeMCPConfig, "UNIFI_FIREWALL_SCOPE_FILE", "cannot be set in demo mode")
+	}
+	if name := firstSetEnv(env, writeKeyEnvVars); name != "" {
+		return loadedConfig{}, runtime.NewConfigError(unifi.CodeMCPConfig, name, "cannot be set in demo mode")
+	}
+	if strings.TrimSpace(runtime.EnvGet(env, "UNIFI_BROKER_URL")) != "" {
+		return loadedConfig{}, runtime.NewConfigError(unifi.CodeMCPConfig, "UNIFI_BROKER_URL", "cannot be set in demo mode")
+	}
+	if isolated {
+		return loadedConfig{}, runtime.NewConfigError(unifi.CodeMCPConfig, "UNIFI_MCP_ISOLATED_APPROVAL", "cannot be set in demo mode")
+	}
+	if name := firstSetEnv(env, bearerTokenEnvVars); name != "" {
+		return loadedConfig{}, runtime.NewConfigError(unifi.CodeMCPConfig, name, "cannot be set in demo mode")
+	}
+	if name := firstSetEnv(env, gatewaySSHEnvVars); name != "" {
+		return loadedConfig{}, runtime.NewConfigError(unifi.CodeMCPConfig, name, "cannot be set in demo mode")
+	}
+	transport, err := parseTransport(env, "stdio", true)
+	if err != nil {
+		return loadedConfig{}, err
+	}
+	if err := validateUnauthBind(transport, host, allowUnauth); err != nil {
+		return loadedConfig{}, err
+	}
+	return loadedConfig{
+		mode:            modeReadOnly,
+		demo:            true,
+		transport:       transport,
+		host:            host,
+		port:            port,
+		allowUnauth:     allowUnauth,
+		requireLoopback: isLoopbackHost(host),
+		timeout:         unifi.DefaultTimeoutSeconds * time.Second,
+		diagAPI:         cli.NewDemoClient(),
+	}, nil
 }
 
 func loadDirectConfig(flags cliFlags, env runtime.Env, isolated, allowUnauth bool, host string, port int, scopePath string) (loadedConfig, error) {
@@ -254,6 +325,7 @@ func loadDirectConfig(flags cliFlags, env runtime.Env, isolated, allowUnauth boo
 		timeout:         time.Duration(timeoutSec) * time.Second,
 		readAPI:         readClient,
 		writeAPI:        writeClient,
+		diagAPI:         readClient,
 		ctrl:            firewall.NewController(writeClient, scope, policy.ScopeOptions{Unscoped: flags.unsafeDirectUnscoped}),
 	}, nil
 }
@@ -290,6 +362,7 @@ func loadReadOnlyConfig(env runtime.Env, isolated, allowUnauth bool, host string
 		requireLoopback: isLoopbackHost(host),
 		timeout:         time.Duration(timeoutSec) * time.Second,
 		readAPI:         readClient,
+		diagAPI:         readClient,
 	}, nil
 }
 
@@ -324,6 +397,7 @@ func loadApprovalIsolatedConfig(env runtime.Env, allowUnauth bool, host string, 
 		requireLoopback: isLoopbackHost(host),
 		timeout:         time.Duration(timeoutSec) * time.Second,
 		readAPI:         readClient,
+		diagAPI:         readClient,
 		ctrl:            firewall.NewController(readClient, scope, policy.ScopeOptions{}),
 		broker:          brkClient,
 	}, nil
@@ -378,6 +452,7 @@ func loadApprovalBearerConfig(env runtime.Env, allowUnauth bool, host string, po
 		readTokenHash:    readHash,
 		requestTokenHash: requestHash,
 		readAPI:          readClient,
+		diagAPI:          readClient,
 		ctrl:             firewall.NewController(readClient, scope, policy.ScopeOptions{}),
 		broker:           brkClient,
 	}, nil
