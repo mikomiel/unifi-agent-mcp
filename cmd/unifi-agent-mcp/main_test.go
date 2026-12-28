@@ -1103,10 +1103,95 @@ func TestSubcommandDispatch(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("code=%d stderr=%q", code, stderr.String())
 		}
-		for _, want := range []string{"--check", "doctor", "pin-cert", "init-scope"} {
+		for _, want := range []string{"--check", "--demo", "doctor", "pin-cert", "init-scope", "check-update"} {
 			if !strings.Contains(stdout.String(), want) {
 				t.Fatalf("help missing %q: %q", want, stdout.String())
 			}
+		}
+	})
+
+	t.Run("check-update help and bad flags", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run(context.Background(), []string{"check-update", "--help"}, mapEnv(nil), &stdout, &stderr, nil); code != 0 || !strings.Contains(stdout.String(), "check-update") || stderr.Len() != 0 {
+			t.Fatalf("help code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		for _, args := range [][]string{{"check-update", "--bad"}, {"check-update", "extra"}} {
+			stdout.Reset()
+			stderr.Reset()
+			if code := run(context.Background(), args, mapEnv(nil), &stdout, &stderr, nil); code != 2 || stdout.Len() != 0 {
+				t.Fatalf("args=%v code=%d stdout=%q stderr=%q", args, code, stdout.String(), stderr.String())
+			}
+		}
+	})
+}
+
+func TestDemoModeRefusalsAndHTTPStartup(t *testing.T) {
+	t.Run("refuses incompatible flags", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--demo", "--version"},
+			{"--demo", "--check"},
+			{"--demo", "--unsafe-direct-writes"},
+			{"--demo", "--unsafe-direct-unscoped"},
+		} {
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), args, mapEnv(nil), &stdout, &stderr, nil); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--demo") {
+				t.Fatalf("args=%v code=%d stdout=%q stderr=%q", args, code, stdout.String(), stderr.String())
+			}
+		}
+	})
+
+	t.Run("refuses forbidden env vars", func(t *testing.T) {
+		cases := []map[string]string{
+			{"UNIFI_FIREWALL_SCOPE_FILE": "/tmp/scope.json"},
+			{"UNIFI_NETWORK_WRITE_KEY": testWritKey},
+			{"UNIFI_NETWORK_WRITE_KEY_FILE": "/tmp/key"},
+			{"UNIFI_BROKER_URL": "https://broker.example.test"},
+			{"UNIFI_MCP_ISOLATED_APPROVAL": "1"},
+			{"UNIFI_MCP_READ_TOKEN": testReadTok},
+			{"UNIFI_MCP_REQUEST_TOKEN_FILE": "/tmp/tok"},
+			{"UNIFI_GATEWAY_SSH_HOST": "192.0.2.1"},
+			{"UNIFI_GATEWAY_SSH_PORT": "2222"},
+			{"UNIFI_MCP_UNSAFE_DIRECT_WRITES": unsafeDirectConfirmation},
+			{"UNIFI_MCP_TRANSPORT": "streamable-http", "UNIFI_MCP_HOST": "192.0.2.1"},
+		}
+		for _, env := range cases {
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), []string{"--demo"}, mapEnv(env), &stdout, &stderr, nil); code != 2 || stdout.Len() != 0 {
+				t.Fatalf("env=%v code=%d stdout=%q stderr=%q", env, code, stdout.String(), stderr.String())
+			}
+		}
+	})
+
+	t.Run("starts http health with zero credentials", func(t *testing.T) {
+		cfg, err := loadConfig(cliFlags{demo: true}, mapEnv(map[string]string{
+			"UNIFI_MCP_TRANSPORT": "streamable-http",
+			"UNIFI_MCP_HOST":      "127.0.0.1",
+			"UNIFI_MCP_PORT":      "18999",
+		}))
+		if err != nil {
+			t.Fatalf("loadConfig demo: %v", err)
+		}
+		defer cfg.close()
+		if !cfg.demo || cfg.mode != modeReadOnly || cfg.readAPI != nil || cfg.diagAPI == nil {
+			t.Fatalf("unexpected demo config: demo=%v mode=%v readAPI=%v diagAPI=%v", cfg.demo, cfg.mode, cfg.readAPI, cfg.diagAPI)
+		}
+		var stderr bytes.Buffer
+		readSrv, fullSrv, err := buildServers(cfg, &stderr)
+		if err != nil || readSrv == nil || fullSrv == nil {
+			t.Fatalf("buildServers demo: err=%v read=%v full=%v", err, readSrv, fullSrv)
+		}
+		if !strings.Contains(stderr.String(), "DEMO MODE: serving synthetic UniFi Network 11 data (read-only, no controller connection).") {
+			t.Fatalf("missing demo banner on stderr: %q", stderr.String())
+		}
+		srv := httptest.NewServer(buildHTTPHandler(cfg, readSrv, fullSrv, t.Context()))
+		defer srv.Close()
+		resp, err := http.Get(srv.URL + healthPath)
+		if err != nil {
+			t.Fatalf("GET /health: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /health status = %d, want 200", resp.StatusCode)
 		}
 	})
 }
