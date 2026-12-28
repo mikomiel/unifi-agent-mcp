@@ -69,6 +69,7 @@ func buildBearerTestServer(t *testing.T, transport string) (loadedConfig, *mcp.S
 		readTokenHash:    sha256.Sum256([]byte(testReadTok)),
 		requestTokenHash: sha256.Sum256([]byte(testReqTok)),
 		readAPI:          readClient,
+		diagAPI:          readClient,
 		ctrl:             firewall.NewController(readClient, scope, policy.ScopeOptions{}),
 		broker:           brkClient,
 	}
@@ -455,6 +456,7 @@ func TestSSEShutdownCancelsActiveStream(t *testing.T) {
 		readTokenHash:    sha256.Sum256([]byte(testReadTok)),
 		requestTokenHash: sha256.Sum256([]byte(testReqTok)),
 		readAPI:          readClient,
+		diagAPI:          readClient,
 		ctrl:             firewall.NewController(readClient, scope, policy.ScopeOptions{}),
 		broker:           brkClient,
 	}

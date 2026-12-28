@@ -11,9 +11,9 @@ Operate UniFi Network through `unifi-agent-mcp` (Go v1) with read-first diagnost
 
 | Mode | Write Capability | What You Should Do |
 | --- | --- | --- |
-| **Mode 1: Read-Only** (default) | None — 9 curated inspection tools (`unifi_config_map`, `unifi_active_clients`, `unifi_firewall_policies`, `unifi_trace_endpoint`, `unifi_traffic_matching_lists`, `unifi_device_health`, `unifi_wan_vpn_status`, `unifi_wifi_and_dns`, `unifi_audit_firewall`) | Diagnose and present recommended changes as exact proposals for the operator to apply manually. |
-| **Mode 2: Passkey 2FA via `privilege-broker`** (recommended) | 10 broker-backed tools (`unifi_firewall_{create,update,delete,reorder,batch}_request`, `unifi_traffic_list_{create,update,delete}_request`, `unifi_firewall_request_status`, `unifi_firewall_list_requests`) → operator passkey approval → `unifi-firewall-executor` | Submit scoped proposals, hand the operator a clear summary + `approval_url`, and track status via `unifi_firewall_request_status`. Note: `unifi_firewall_batch_request` and `unifi_firewall_list_requests` require `privilege-broker 0.12.0+` (`unifi_firewall_list_requests` fails closed with `UNIFI_BROKER_UNSUPPORTED` on older brokers). |
-| **Mode 3: Unsafe Direct** (opt-in, not recommended for production/homelab) | Direct writes via `--unsafe-direct-writes` + `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK` (optional `--unsafe-direct-unscoped`) exposing 8 `*_direct` tools (`unifi_firewall_{create,update,delete,reorder,batch}_direct`, `unifi_traffic_list_{create,update,delete}_direct`) with structured `unifi.direct.outcome` audit logging | Treat every mutation as high risk; still inspect first, start created rules disabled, and verify post-write read-back. |
+| **Mode 1: Read-Only** (default) | None — 11 curated inspection tools (`unifi_config_map`, `unifi_active_clients`, `unifi_firewall_policies`, `unifi_trace_endpoint`, `unifi_traffic_matching_lists`, `unifi_device_health`, `unifi_wan_vpn_status`, `unifi_wifi_and_dns`, `unifi_audit_firewall`, `unifi_acl_rules`, `unifi_audit_gateway`), or 18 with optional Gateway OS SSH | Diagnose and present recommended changes as exact proposals for the operator to apply manually. |
+| **Mode 2: Passkey 2FA via `privilege-broker`** (recommended) | 21 tools total (`11` read + `10` broker-backed: `unifi_firewall_{create,update,delete,reorder,batch}_request`, `unifi_traffic_list_{create,update,delete}_request`, `unifi_firewall_request_status`, `unifi_firewall_list_requests`; `28` with SSH; read token = `11` / `18`) → operator passkey approval → `unifi-firewall-executor` | Submit scoped proposals, hand the operator a clear summary + `approval_url`, and track status via `unifi_firewall_request_status`. Note: `unifi_firewall_batch_request` and `unifi_firewall_list_requests` require `privilege-broker 0.12.0+` (`unifi_firewall_list_requests` fails closed with `UNIFI_BROKER_UNSUPPORTED` on older brokers). |
+| **Mode 3: Unsafe Direct** (opt-in, not recommended for production/homelab) | 19 tools total (`11` read + `8` `*_direct` tools: `unifi_firewall_{create,update,delete,reorder,batch}_direct`, `unifi_traffic_list_{create,update,delete}_direct`; `26` with SSH) via `--unsafe-direct-writes` + `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK` (optional `--unsafe-direct-unscoped`) with structured `unifi.direct.outcome` audit logging | Treat every mutation as high risk; still inspect first, start created rules disabled, and verify post-write read-back. |
 
 **Hard-blocked in every mode:** `SYSTEM_DEFINED` rules, default-index (`2147483647`) rules, VLAN/network deletion, firewall zone deletion, device unadoption, and Wi-Fi passphrase/PSK disclosure.
 
@@ -38,6 +38,9 @@ Start read-only. Never propose a change before checking live state and checking 
      - `high`: `BROAD_ALLOW_RULE`, `DANGLING_TRAFFIC_LIST_REF`
      - `warning`: `ALLOW_WITHOUT_LOGGING`, `DUPLICATE_POLICY_NAME`
      - `info`: `DISABLED_POLICY`, `UNSUPPORTED_WRITE_PROFILE`, `UNREFERENCED_TRAFFIC_LIST`
+   - For a full five-category gateway posture and health audit (`firewall_hygiene`, `segmentation_logging`, `wifi_dns`, `physical_devices`, `wan_vpn`), call `unifi_audit_gateway(site_id=...)`, which combines all 7 firewall codes (`ALLOW_WITHOUT_LOGGING` under `segmentation_logging`) plus 7 gateway codes:
+     - `high`: `DEVICE_OFFLINE`, `WEAK_WIFI_SECURITY`, `WAN_DEGRADED`
+     - `warning`: `SHADOWED_POLICY`, `HIGH_DEVICE_LOAD`, `DEGRADED_LINK_SPEED`, `GUEST_WIFI_NO_ISOLATION`
 5. **Traffic matching lists (port/IP groups shared across rules):**
    - Call `unifi_traffic_matching_lists(site_id=..., list_type=..., include_references=...)` for direct list inspection and reverse policy reference counts (`referencing_policies`, `reference_count`).
    - Watch for `truncated: true` on lists with `> 200` items.
@@ -46,12 +49,23 @@ Start read-only. Never propose a change before checking live state and checking 
 7. **WAN failover or VPN tunnel issues:**
    - Call `unifi_wan_vpn_status(site_id=...)` (secret-free; returns WANs, VPN servers, and site-to-site VPN tunnels).
 8. **Switch ACLs:**
-   - Check `site.totals.acl_rules` from `unifi_audit_firewall()`. Per-rule switch ACL inspection and edits are outside the shipped toolset; ask the operator to verify individual ACL rules in the UniFi Web UI.
+   - Call `unifi_acl_rules(site_id=..., enabled=...)` for read-only, secret-free inspection of switch ACL rules (and check `acl_references` in `unifi_trace_endpoint` or `site.totals.acl_rules` in `unifi_audit_firewall()`).
+   - Switch ACL edits are outside the shipped toolset; ask the operator to modify individual ACL rules in the UniFi Web UI.
 9. **Checking pending/completed approval requests:**
    - Call `unifi_firewall_request_status(request_id)` for a known UUID.
    - For listing in-flight requests across the queue, use `unifi_firewall_list_requests` (requires `privilege-broker 0.12.0+`; fails closed with `UNIFI_BROKER_UNSUPPORTED` on older brokers).
+10. **Optional Gateway OS SSH runtime checks (only when registered):**
+    - When `UNIFI_GATEWAY_SSH_*` is configured (strict `known_hosts` pinning, zero runtime TOFU), 7 zero-argument read-only tools return `unifi-gateway-os.v1` envelopes: `unifi_device_info`, `unifi_uptime`, `unifi_memory_storage`, `unifi_network_interfaces`, `unifi_routes`, `unifi_wireguard_tunnels`, and `unifi_key_processes`.
+    - Cross-check live WireGuard peers, routes, load, and storage against controller API findings; note `truncated: true` if output hit `8,192` bytes.
 
 If `partial: true` or `truncated: true` is returned, **state explicitly** which `unavailable_relations` or bounds limited your conclusion.
+
+## Built-in MCP Prompts
+
+`unifi-agent-mcp` registers 9 read-first prompts in Modes 1 and 3 (`10` in Mode 2 with `recover-uncertain-request`):
+
+- Existing core workflows: `audit-firewall`, `trace-client`, `device-health-check`, `plan-firewall-change`, plus `recover-uncertain-request` (Mode 2 only).
+- Gateway audit workflows: `audit-gateway`, `audit-vpn-isolation`, `audit-wifi-and-physical`, `audit-iot-segmentation`, `plan-mode2-migration`.
 
 ## Safe Firewall Change Workflow
 
