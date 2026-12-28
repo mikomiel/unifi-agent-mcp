@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -110,7 +111,7 @@ func TestRunPinCertWritesLeafAndMatchesUnifiClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat pinned cert: %v", err)
 	}
-	if fi.Mode().Perm() != 0o644 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 {
 		t.Fatalf("mode = %o, want 0644", fi.Mode().Perm())
 	}
 	block, rest := pem.Decode(raw)
