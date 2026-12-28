@@ -41,7 +41,7 @@ Run these checks before restarting running services:
    unifi-firewall-executor --version
    ```
 
-5. **Run preflight checks (`v1.2.0+`):** validate config and cert-pin expiry offline with `unifi-agent-mcp --check` and `unifi-firewall-executor --check`, run live controller/scope/broker checks with `unifi-agent-mcp doctor [--json]` and `unifi-firewall-executor doctor [--json]`, and check release availability manually with `unifi-agent-mcp check-update [--json]`. *(These helpers were not present in `v1.1.0`; on `v1.1.0`, use `--version`, `GET /health`, and a one-shot executor drain.)*
+5. **Run preflight checks (`v1.2.0+`):** validate config and cert-pin expiry offline with `--check` and run live controller/scope/broker checks with `doctor [--json]` **under each service's own environment and credentials** (not an empty shell — for `systemd` units, use `sudo systemd-run --wait --pipe --collect` with matching `-p User=` / `-p EnvironmentFile=` or `-p Environment=` + `-p LoadCredential=`, as shown in [deployment.md#step-7-smoke-test-and-canary-verification](deployment.md#step-7-smoke-test-and-canary-verification)). Check release availability manually with `unifi-agent-mcp check-update [--json]`. *(These helpers were not present in `v1.1.0`; on `v1.1.0`, use `--version`, `GET /health`, and a one-shot executor drain.)*
 
 ## Release-Specific Notes
 

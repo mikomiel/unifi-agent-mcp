@@ -207,7 +207,24 @@ Sample alerts (adapt job/unit labels to your collector; `journald` equivalents u
 
 ## Step 7: Smoke-Test and Canary Verification
 
-1. Run preflight validation before sending changes: `unifi-agent-mcp --check`, `unifi-agent-mcp doctor --json`, `unifi-firewall-executor --check`, and `unifi-firewall-executor doctor --json`.
+1. Run preflight validation before sending changes using each service's own environment and credentials (not a bare operator shell). For `EnvironmentFile=` setups based on [`unifi-firewall-mcp.env.example`](examples/unifi-firewall-mcp.env.example) and [`unifi-firewall-executor.env.example`](examples/unifi-firewall-executor.env.example):
+
+   ```sh
+   sudo systemd-run --wait --pipe --collect -p User=unifi-firewall-mcp \
+     -p EnvironmentFile=/etc/unifi-agent-mcp/mcp.env \
+     /usr/local/bin/unifi-agent-mcp --check
+   sudo systemd-run --wait --pipe --collect -p User=unifi-firewall-mcp \
+     -p EnvironmentFile=/etc/unifi-agent-mcp/mcp.env \
+     /usr/local/bin/unifi-agent-mcp doctor --json
+   sudo systemd-run --wait --pipe --collect -p User=unifi-firewall-executor \
+     -p EnvironmentFile=/etc/unifi-agent-mcp/executor.env \
+     /usr/local/bin/unifi-firewall-executor --check
+   sudo systemd-run --wait --pipe --collect -p User=unifi-firewall-executor \
+     -p EnvironmentFile=/etc/unifi-agent-mcp/executor.env \
+     /usr/local/bin/unifi-firewall-executor doctor --json
+   ```
+
+   For units using inline `Environment=` and `LoadCredential=` (as in the `.service` templates above), pass the same `-p Environment=...` and `-p LoadCredential=...` properties (or add `ExecStartPre=/usr/local/bin/unifi-agent-mcp --check` / `ExecStartPre=/usr/local/bin/unifi-firewall-executor --check` in the unit). For container deployments, run the check inside the configured container (for example `docker compose run --rm unifi-readonly-mcp --check`).
 2. Connect an MCP client using [`docs/examples/mcp-client.json`](examples/mcp-client.json) and call `unifi_config_map` and `unifi_firewall_policies`. Replace `203.0.113.10` with the MCP server host IP (and ensure the client host IP is admitted in `admitted_clients_v4`); for local `unifi-readonly` `stdio` inspection, supply a Viewer API key readable by the client user (or `UNIFI_NETWORK_API_KEY_FILE` pointing to a client-readable file, never a `root:root 0600` server secret).
 3. Confirm refusals first (no broker submission or controller write):
    - Try updating a `SYSTEM_DEFINED` or `protected_policy_ids` policy (`UNIFI_TARGET_REFUSED`).

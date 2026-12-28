@@ -47,7 +47,7 @@ Because UniFi serves one active leaf certificate at a time, plan a short, contro
    sudo systemctl restart unifi-firewall-mcp.service unifi-firewall-executor.service
    ```
 
-4. Verify `GET /health` returns `200`, run `unifi_config_map` (and optionally `unifi-agent-mcp doctor --json` / `unifi-firewall-executor doctor --json`), and check executor logs show no `UNIFI_TLS_FAILED`:
+4. Verify `GET /health` returns `200`, run `unifi_config_map` (and optionally `doctor --json` for each service via `sudo systemd-run --wait --pipe --collect` using the unit's own environment and credentials, per [deployment.md](deployment.md#step-7-smoke-test-and-canary-verification)), and check executor logs show no `UNIFI_TLS_FAILED`:
 
    ```sh
    curl -fsS http://127.0.0.1:8958/health
