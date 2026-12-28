@@ -1,0 +1,69 @@
+# Podman Quadlet unit for hardened read-only Mode 1 UniFi Network MCP server.
+# Rootful (/etc/containers/systemd/):
+#   sudo podman secret create unifi_viewer_key /etc/unifi-agent-mcp/viewer.key
+#   sudo systemctl daemon-reload && sudo systemctl start unifi-readonly-mcp
+# Rootless (~/.config/containers/systemd/; also point Volume= paths to user-readable files):
+#   podman secret create unifi_viewer_key ~/.config/unifi-agent-mcp/viewer.key
+#   systemctl --user daemon-reload && systemctl --user start unifi-readonly-mcp
+#
+# Holds ONLY the read-only Viewer API key; exposes 11 diagnostic tools
+# (18 with optional Gateway OS SSH) and no write tools.
+# Mode 1 refuses write keys and MCP bearer tokens at startup (exit code 2).
+#
+# Remove UNIFI_NETWORK_PINNED_CERT_FILE and the cert Volume= if the controller
+# uses a system-trusted CA. On SELinux-enforcing hosts, append `,z` to shared
+# Volume= mounts.
+#
+# Network admission:
+#   Uses Network=host with UNIFI_MCP_HOST=127.0.0.1 so config.go keeps
+#   requireLoopback=true and installs the loopback-only host check. Do NOT bind
+#   an unauthenticated listener to 0.0.0.0 on a shared bridge network, where
+#   sibling containers can reach the container IP directly.
+[Unit]
+Description=UniFi read-only Network MCP server (Quadlet)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+# Pin by digest in production: @sha256:<digest>
+Image=ghcr.io/mikomiel/unifi-agent-mcp:1.2.0
+ContainerName=unifi-readonly-mcp
+User=65532
+Group=65532
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+Network=host
+Environment=UNIFI_NETWORK_URL=https://controller.example.test/proxy/network/integration
+Environment=UNIFI_NETWORK_PINNED_CERT_FILE=/etc/unifi-agent-mcp/controller-cert.pem
+Environment=UNIFI_NETWORK_TIMEOUT_SECONDS=10
+Environment=UNIFI_NETWORK_API_KEY_FILE=/run/secrets/unifi_viewer_key
+Environment=UNIFI_MCP_TRANSPORT=streamable-http
+Environment=UNIFI_MCP_HOST=127.0.0.1
+Environment=UNIFI_MCP_PORT=8080
+Volume=/etc/unifi-agent-mcp/controller-cert.pem:/etc/unifi-agent-mcp/controller-cert.pem:ro
+Secret=unifi_viewer_key,type=mount,target=/run/secrets/unifi_viewer_key,uid=65532,gid=65532,mode=0400
+
+# Optional read-only Gateway OS SSH (disabled by default; adds 7 tools for
+# 18 total). Requires an OpenSSH client (`ssh`) in the image, a dedicated
+# read-only SSH account/key, and a pre-verified known_hosts file (zero runtime
+# TOFU). Create secret:
+#   Rootful:  sudo podman secret create gateway_ssh_key /etc/unifi-agent-mcp/gateway_ed25519
+#   Rootless: podman secret create gateway_ssh_key ~/.config/unifi-agent-mcp/gateway_ed25519
+# Environment=UNIFI_GATEWAY_SSH_HOST=gateway.example.test
+# Environment=UNIFI_GATEWAY_SSH_USER=unifi-readonly
+# Environment=UNIFI_GATEWAY_SSH_PORT=22
+# Environment=UNIFI_GATEWAY_SSH_TIMEOUT_SECONDS=20
+# Environment=UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE=/etc/unifi-agent-mcp/gateway_known_hosts
+# Environment=UNIFI_GATEWAY_SSH_KEY_FILE=/run/secrets/gateway_ssh_key
+# Volume=/etc/unifi-agent-mcp/gateway_known_hosts:/etc/unifi-agent-mcp/gateway_known_hosts:ro
+# Secret=gateway_ssh_key,type=mount,target=/run/secrets/gateway_ssh_key,uid=65532,gid=65532,mode=0400
+
+[Service]
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target default.target

@@ -1,0 +1,119 @@
+# Split-privilege Mode 2 UniFi firewall stack (Docker Compose).
+# Pairs the bearer-authenticated loopback approval-request MCP endpoint
+# (Viewer API key + requester mTLS + distinct MCP bearer tokens) with the
+# isolated executor daemon (Site Admin write key + executor mTLS + Ed25519
+# broker signing public key).
+#
+# Expected host layout next to this file:
+#   ./scope.json                  (chmod 0644; synchronized with broker policy)
+#   ./certs/controller-cert.pem   (chmod 0644)
+#   ./certs/broker-ca.pem         (chmod 0644)
+#   ./certs/broker-signing.pub    (chmod 0644; OpenSSH ssh-ed25519 public key)
+#   ./certs/mcp-client.crt        (chmod 0644; requester cert, CN != executor)
+#   ./certs/executor-client.crt   (chmod 0644; executor cert, CN != requester)
+#   ./secrets/viewer.key          (chown 65532:65532, chmod 0400)
+#   ./secrets/mcp-client.key      (chown 65532:65532, chmod 0400)
+#   ./secrets/mcp-read.token      (chown 65532:65532, chmod 0400; >= 32 chars)
+#   ./secrets/mcp-request.token   (chown 65532:65532, chmod 0400; >= 32 chars, distinct)
+#   ./secrets/write.key           (chown 65532:65532, chmod 0400)
+#   ./secrets/executor-client.key (chown 65532:65532, chmod 0400)
+#
+# Non-Swarm Docker Compose ignores uid/gid/mode fields on file-based secrets,
+# so set ownership and permissions on ./secrets/* on the host. Each service
+# mounts only its own secrets; for distinct host UIDs as well, assign separate
+# non-root UIDs/GIDs matching each secret's owner.
+#
+# Note: Docker Compose `restart: unless-stopped` retries exit code 2 (config
+# errors) and exit code 0. Run each service with `--check` before starting. Both
+# services are independent and never communicate directly (no depends_on).
+# Place a TLS reverse proxy in front of 127.0.0.1:8958 for remote clients.
+# Health check (MCP): GET http://127.0.0.1:8958/health from the host.
+
+services:
+  unifi-firewall-mcp:
+    # Pin by digest in production: @sha256:<digest>
+    image: ghcr.io/mikomiel/unifi-agent-mcp:1.2.0
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    # Bearer-token loopback mode binds host loopback directly (requireLoopback=true)
+    # so sibling bridge containers cannot bypass admission.
+    network_mode: host
+    environment:
+      UNIFI_NETWORK_URL: "https://controller.example.test/proxy/network/integration"
+      UNIFI_NETWORK_PINNED_CERT_FILE: "/etc/unifi-agent-mcp/controller-cert.pem"
+      UNIFI_NETWORK_TIMEOUT_SECONDS: "10"
+      UNIFI_NETWORK_API_KEY_FILE: "/run/secrets/unifi_viewer_key"
+      UNIFI_FIREWALL_SCOPE_FILE: "/etc/unifi-agent-mcp/scope.json"
+      UNIFI_MCP_TRANSPORT: "streamable-http"
+      UNIFI_MCP_HOST: "127.0.0.1"
+      UNIFI_MCP_PORT: "8958"
+      UNIFI_MCP_READ_TOKEN_FILE: "/run/secrets/mcp_read_token"
+      UNIFI_MCP_REQUEST_TOKEN_FILE: "/run/secrets/mcp_request_token"
+      UNIFI_BROKER_URL: "https://broker.example.test"
+      UNIFI_BROKER_CLIENT_CERT_FILE: "/etc/unifi-agent-mcp/mcp-client.crt"
+      UNIFI_BROKER_CLIENT_KEY_FILE: "/run/secrets/mcp_client_key"
+      UNIFI_BROKER_CA_FILE: "/etc/unifi-agent-mcp/broker-ca.pem"
+    volumes:
+      - ./certs/controller-cert.pem:/etc/unifi-agent-mcp/controller-cert.pem:ro
+      - ./scope.json:/etc/unifi-agent-mcp/scope.json:ro
+      - ./certs/broker-ca.pem:/etc/unifi-agent-mcp/broker-ca.pem:ro
+      - ./certs/mcp-client.crt:/etc/unifi-agent-mcp/mcp-client.crt:ro
+    secrets:
+      - unifi_viewer_key
+      - mcp_client_key
+      - mcp_read_token
+      - mcp_request_token
+
+  unifi-firewall-executor:
+    # Pin by digest in production: @sha256:<digest>
+    image: ghcr.io/mikomiel/unifi-agent-mcp:1.2.0
+    entrypoint: ["/usr/local/bin/unifi-firewall-executor"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    # Executor makes outbound mTLS/HTTPS connections only and publishes zero ports.
+    environment:
+      UNIFI_NETWORK_URL: "https://controller.example.test/proxy/network/integration"
+      UNIFI_NETWORK_PINNED_CERT_FILE: "/etc/unifi-agent-mcp/controller-cert.pem"
+      UNIFI_NETWORK_TIMEOUT_SECONDS: "10"
+      UNIFI_NETWORK_WRITE_KEY_FILE: "/run/secrets/unifi_write_key"
+      UNIFI_FIREWALL_SCOPE_FILE: "/etc/unifi-agent-mcp/scope.json"
+      # Polling interval in seconds (1..60) for daemon mode. Keep this set while
+      # `restart: unless-stopped` is active (Compose restarts even on exit 0).
+      # For a one-shot queue drain, omit UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS
+      # entirely (do not pass a blank value) in a separate non-restarting run (`restart: "no"`).
+      UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS: "5"
+      UNIFI_BROKER_URL: "https://broker.example.test"
+      UNIFI_BROKER_EXECUTOR_IDENTITY: "unifi-firewall-executor"
+      UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE: "/etc/unifi-agent-mcp/broker-signing.pub"
+      UNIFI_BROKER_CLIENT_CERT_FILE: "/etc/unifi-agent-mcp/executor-client.crt"
+      UNIFI_BROKER_CLIENT_KEY_FILE: "/run/secrets/executor_client_key"
+      UNIFI_BROKER_CA_FILE: "/etc/unifi-agent-mcp/broker-ca.pem"
+    volumes:
+      - ./certs/controller-cert.pem:/etc/unifi-agent-mcp/controller-cert.pem:ro
+      - ./scope.json:/etc/unifi-agent-mcp/scope.json:ro
+      - ./certs/broker-ca.pem:/etc/unifi-agent-mcp/broker-ca.pem:ro
+      - ./certs/broker-signing.pub:/etc/unifi-agent-mcp/broker-signing.pub:ro
+      - ./certs/executor-client.crt:/etc/unifi-agent-mcp/executor-client.crt:ro
+    secrets:
+      - unifi_write_key
+      - executor_client_key
+
+secrets:
+  unifi_viewer_key:
+    file: ./secrets/viewer.key
+  mcp_client_key:
+    file: ./secrets/mcp-client.key
+  mcp_read_token:
+    file: ./secrets/mcp-read.token
+  mcp_request_token:
+    file: ./secrets/mcp-request.token
+  unifi_write_key:
+    file: ./secrets/write.key
+  executor_client_key:
+    file: ./secrets/executor-client.key
