@@ -1,0 +1,72 @@
+# Hardened read-only Mode 1 UniFi Network MCP server (Docker Compose).
+# Holds ONLY the read-only Viewer API key; exposes 11 diagnostic tools
+# (18 with optional Gateway OS SSH) and no write tools.
+#
+# Expected host layout next to this file:
+#   ./secrets/viewer.key          (chown 65532:65532, chmod 0400)
+#   ./certs/controller-cert.pem   (chmod 0644; omit UNIFI_NETWORK_PINNED_CERT_FILE
+#                                  if the controller uses a system-trusted CA)
+#
+# Non-Swarm Docker Compose ignores uid/gid/mode fields on file-based secrets,
+# so set ownership and permissions on ./secrets/viewer.key on the host.
+#
+# Bind trade-off:
+#   cmd/unifi-agent-mcp/config.go rejects non-loopback HTTP binds unless
+#   UNIFI_MCP_ALLOW_UNAUTHENTICATED=1 is set explicitly. On a bridge network,
+#   publishing 127.0.0.1:8080:8080 forwards host loopback traffic to the
+#   container's eth0 interface rather than container loopback, so the process
+#   inside the container must bind 0.0.0.0 with UNIFI_MCP_ALLOW_UNAUTHENTICATED=1
+#   while host-side binding 127.0.0.1:8080 keeps admission on host loopback.
+#   Do NOT remove the 127.0.0.1: prefix without an external TLS/auth proxy or
+#   container-aware host firewall allowlist.
+#
+#   Alternative: set `network_mode: host`, remove `ports:`, set
+#   UNIFI_MCP_HOST: "127.0.0.1", and omit UNIFI_MCP_ALLOW_UNAUTHENTICATED so
+#   config.go enforces loopback-only binding directly.
+#
+# Mode 1 refuses write keys and MCP bearer tokens at startup (exit code 2).
+# Health check: GET http://127.0.0.1:8080/health from the host (minimal static
+# images omit shell/curl, so no in-container healthcheck command is configured).
+
+services:
+  unifi-readonly-mcp:
+    # Pin by digest in production: @sha256:<digest>
+    image: ghcr.io/mikomiel/unifi-agent-mcp:1.2.0
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      UNIFI_NETWORK_URL: "https://controller.example.test/proxy/network/integration"
+      UNIFI_NETWORK_PINNED_CERT_FILE: "/etc/unifi-agent-mcp/controller-cert.pem"
+      UNIFI_NETWORK_TIMEOUT_SECONDS: "10"
+      UNIFI_NETWORK_API_KEY_FILE: "/run/secrets/unifi_viewer_key"
+      UNIFI_MCP_TRANSPORT: "streamable-http"
+      UNIFI_MCP_HOST: "0.0.0.0"
+      UNIFI_MCP_PORT: "8080"
+      UNIFI_MCP_ALLOW_UNAUTHENTICATED: "1"
+      # Optional read-only Gateway OS SSH (disabled by default; adds 7 tools for
+      # 18 total). Requires an OpenSSH client (`ssh`) in the image, a dedicated
+      # read-only SSH account/key, and a pre-verified known_hosts file (zero
+      # runtime TOFU). Uncomment together with the matching volume/secret entries:
+      # UNIFI_GATEWAY_SSH_HOST: "gateway.example.test"
+      # UNIFI_GATEWAY_SSH_USER: "unifi-readonly"
+      # UNIFI_GATEWAY_SSH_PORT: "22"
+      # UNIFI_GATEWAY_SSH_TIMEOUT_SECONDS: "20"
+      # UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE: "/etc/unifi-agent-mcp/gateway_known_hosts"
+      # UNIFI_GATEWAY_SSH_KEY_FILE: "/run/secrets/gateway_ssh_key"
+    volumes:
+      - ./certs/controller-cert.pem:/etc/unifi-agent-mcp/controller-cert.pem:ro
+      # - ./certs/gateway_known_hosts:/etc/unifi-agent-mcp/gateway_known_hosts:ro
+    secrets:
+      - unifi_viewer_key
+      # - gateway_ssh_key
+
+secrets:
+  unifi_viewer_key:
+    file: ./secrets/viewer.key
+  # gateway_ssh_key:
+  #   file: ./secrets/gateway_ed25519

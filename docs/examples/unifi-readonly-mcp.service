@@ -1,5 +1,5 @@
 # Hardened read-only Mode 1 UniFi Network MCP server (HTTP loopback default).
-# Holds ONLY the read-only Viewer API key; exposes 9 diagnostic tools and no writes.
+# Holds ONLY the read-only Viewer API key; exposes 11 diagnostic tools (18 with optional Gateway OS SSH) and no writes.
 # Prerequisites: create system user/group "unifi-readonly-mcp" and place the
 # root-owned viewer key at /etc/unifi-agent-mcp/viewer.key (mode 0600);
 # ProtectHome=true hides home-directory keys. Remove UNIFI_NETWORK_PINNED_CERT_FILE
@@ -25,10 +25,9 @@ Environment=UNIFI_MCP_HOST=127.0.0.1
 Environment=UNIFI_MCP_PORT=8080
 LoadCredential=unifi-api-key:/etc/unifi-agent-mcp/viewer.key
 
-# Optional read-only Gateway OS SSH (planned for v1.2.0+, disabled by default).
+# Optional read-only Gateway OS SSH (disabled by default; adds 7 tools for 18 total).
 # Requires strict known_hosts pinning (zero runtime TOFU) and a dedicated
-# read-only SSH account/key. Uncomment only on releases implementing
-# UNIFI_GATEWAY_SSH_* support:
+# read-only SSH account/key. Uncomment only after provisioning both files:
 # Environment=UNIFI_GATEWAY_SSH_HOST=gateway.example.test
 # Environment=UNIFI_GATEWAY_SSH_USER=unifi-readonly
 # Environment=UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE=/etc/unifi-agent-mcp/gateway_known_hosts
