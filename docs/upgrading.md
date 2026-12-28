@@ -12,17 +12,17 @@ Upgrade guide for Mode 1 (read-only), Mode 2 (split-privilege with [privilege-br
 | `privilege-broker < 0.12.0` + `unifi-firewall-executor` `1.1.0+` | **Broken (all Mode 2 execution blocked)** | `unifi-firewall-executor` `1.1.0+` unconditionally sends `X-UniFi-Executor-Capabilities: policy,reorder,traffic_list,policy_batch` on every `GET /v1/unifi/work`, `/claim`, and `/recovery` call. `privilege-broker < 0.12.0` rejects unknown capability tokens with HTTP `400`. Upgrade `privilege-broker` first. |
 | `privilege-broker < 0.12.0` + `unifi-agent-mcp` `1.1.0+` (`unifi_firewall_list_requests` / `policy_batch`) | Fails closed | `unifi_firewall_list_requests` returns `UNIFI_BROKER_UNSUPPORTED` (HTTP `404`/`405`). `policy_batch` returns `UNIFI_BROKER_REFUSED` or `UNIFI_BROKER_UNSUPPORTED` with zero controller writes. |
 | `privilege-broker >= 0.12.0` + `unifi-agent-mcp` / `unifi-firewall-executor` `1.0.x` | Single-op only | Existing single-operation requests keep working; `policy_batch` requests will not be claimed by a `1.0.x` executor and will expire. |
-| Older `privilege-broker` + `Component-Version` header (`v1.2.0+` / `main`) | Safe | `Component-Version` is optional metadata (`unifi-mcp/<ver>` or `unifi-executor/<ver>`). Older brokers safely ignore unknown component headers; reverse proxies should forward it on port `8443`. |
+| Older `privilege-broker` + `Component-Version` header (`v1.2.0+` / `main`) | Safe | `Component-Version` is optional metadata (`unifi-mcp/<ver>` or `unifi-executor/<ver>`). Current released `privilege-broker` safely accepts the header, tracks `bridge`/`worker`, and maps `unifi-mcp`/`unifi-executor` to `unknown` until a later broker release adds them; reverse proxies should forward it on port `8443`. |
 
 ## Pre-Restart Checks
 
 Run these checks before restarting running services:
 
 1. **Drain or pause submissions (precaution):** wait until no Mode 2 approval is pending or awaiting pickup if convenient. (Restarting `unifi-firewall-executor` does not lose in-flight approvals — broker state persists and recovery reconciles previously claimed requests.)
-2. **Verify release artifacts** when installing from GitHub Releases:
+2. **Verify release artifacts** when installing from GitHub Releases (six platform wheels including `win_amd64`/`win_arm64`, standalone `tar.gz`/`.zip` archives, `SHA256SUMS`, release-notes SHA-256 checksum table, and multi-arch OCI image `ghcr.io/mikomiel/unifi-agent-mcp`):
 
    ```sh
-   gh release download vX.Y.Z --repo mikomiel/unifi-agent-mcp --pattern '*.whl' --pattern SHA256SUMS
+   gh release download vX.Y.Z --repo mikomiel/unifi-agent-mcp --pattern '*.whl' --pattern 'unifi-agent-mcp_*' --pattern SHA256SUMS
    sha256sum -c SHA256SUMS --ignore-missing
    gh attestation verify unifi_agent_mcp-X.Y.Z-*.whl --repo mikomiel/unifi-agent-mcp
    ```
@@ -41,9 +41,18 @@ Run these checks before restarting running services:
    unifi-firewall-executor --version
    ```
 
-5. **Planned `v1.2.0+` preflight helpers:** `--check` and `doctor` are planned for `v1.2.0+` to validate config, TLS pins, scope alignment, and broker reachability before restart. They are **not present in `v1.1.0`**; on `v1.1.0`, rely on `--version`, `GET /health`, and a one-shot executor check after restart.
+5. **Run preflight checks (`v1.2.0+`):** validate config and cert-pin expiry offline with `--check` and run live controller/scope/broker checks with `doctor [--json]` **under each service's own environment and credentials** (not an empty shell — for `systemd` units, use `sudo systemd-run --wait --pipe --collect` with matching `-p User=` / `-p EnvironmentFile=` or `-p Environment=` + `-p LoadCredential=`, as shown in [deployment.md#step-7-smoke-test-and-canary-verification](deployment.md#step-7-smoke-test-and-canary-verification)). Check release availability manually with `unifi-agent-mcp check-update [--json]`. *(These helpers were not present in `v1.1.0`; on `v1.1.0`, use `--version`, `GET /health`, and a one-shot executor drain.)*
 
 ## Release-Specific Notes
+
+### From `v1.1.0` to `v1.2.0`
+
+No breaking config or `privilege-broker` skew changes vs `v1.1.0` (`privilege-broker >= 0.12.0` remains mandatory before upgrading `unifi-firewall-executor`):
+
+- **Expanded read-only diagnostics:** `11` curated tools (adds `unifi_acl_rules` and `unifi_audit_gateway`), making Mode 1 `11` tools (`18` with SSH), Mode 2 `21` tools (`28` with SSH; read token `11`/`18`), and Mode 3 `19` tools (`26` with SSH).
+- **Opt-in Gateway OS SSH (disabled by default):** `7` zero-argument read-only tools returning `unifi-gateway-os.v1` envelopes over hardened OpenSSH (`StrictHostKeyChecking=yes`, zero runtime TOFU) when `UNIFI_GATEWAY_SSH_*` is configured.
+- **Prompts & CLI helpers:** `5` new gateway audit prompts (`9` total in Modes 1/3, `10` in Mode 2), plus `--check`, `doctor [--json]`, `pin-cert`, `init-scope`, `check-update [--json]`, and `--demo` (and executor `--check` / `doctor [--json]`).
+- **Distribution:** adds native Windows wheels (`win_amd64`, `win_arm64`), standalone release archives (`tar.gz`/`.zip` + `SHA256SUMS` + release-notes checksum table + `gh attestation verify`), multi-arch GHCR OCI image (`ghcr.io/mikomiel/unifi-agent-mcp`), and container templates under `docs/examples/`. Official MCP Registry (`server.json`), `.mcpb`, and Homebrew remain planned follow-ups.
 
 ### From `v1.0.x` to `v1.1.0`
 
@@ -65,7 +74,7 @@ Run these checks before restarting running services:
 | Strict `systemd` notification & hardening | Update unit files to `Type=notify`, `WatchdogSec=`, `RestartPreventExitStatus=2`, and `LoadCredential=` as shown in [unifi-firewall-mcp.service](examples/unifi-firewall-mcp.service), [unifi-firewall-executor.service](examples/unifi-firewall-executor.service), and [unifi-readonly-mcp.service](examples/unifi-readonly-mcp.service). |
 | Strict config validation (exit code `2`) | Ensure `VAR` and `VAR_FILE` are never both set, and confirm `UNIFI_NETWORK_PINNED_CERT_FILE` holds **exactly one** unexpired leaf `CERTIFICATE` block (not a chain). Startup errors print `<CODE>: <SETTING_NAME>: <reason>` without echoing secret values. |
 | Mode 2 `privilege-broker` requirement | Upgrade `privilege-broker` to `0.12.0+` if installing `v1.1.0+`. (`0.4.0+` worked only with earlier single-operation releases.) |
-| Native Windows | Native Windows wheels are not yet shipped (tracked in issue `#98`); run the Linux wheel inside WSL2. |
+| Native Windows | Native Windows wheels (`win_amd64`, `win_arm64`) ship starting in `v1.2.0` via `uvx` / `pip` (WSL2 Linux wheels also remain supported). |
 
 ## Rollback
 
