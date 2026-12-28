@@ -18,9 +18,9 @@ For security modes, bounds, and error codes, see [architecture.md](architecture.
 
 ## Tool-to-Endpoint Mapping
 
-### Read-Only Diagnostic Tools (9 tools, all modes)
+### Read-Only Diagnostic Tools (11 tools, all modes)
 
-All 9 diagnostic tools return the [`unifi-read.v1`](architecture.md#unifi-readv1-response-envelope) envelope with strict secret-free allowlists and declare MCP `ToolAnnotations`: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true`.
+All 11 diagnostic tools return the [`unifi-read.v1`](architecture.md#unifi-readv1-response-envelope) envelope with strict secret-free allowlists and declare MCP `ToolAnnotations`: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true`.
 
 | MCP Tool | Controller Integration API v1 Endpoints (`GET`) | Notes |
 | --- | --- | --- |
@@ -33,6 +33,8 @@ All 9 diagnostic tools return the [`unifi-read.v1`](architecture.md#unifi-readv1
 | `unifi_wan_vpn_status` | `/v1/info`<br>`/v1/sites`<br>`/v1/sites/{siteId}/wans` *(optional)*<br>`/v1/sites/{siteId}/vpn/servers` *(optional)*<br>`/v1/sites/{siteId}/vpn/site-to-site-tunnels` *(optional)* | Optional filter: `site_id` (UUID). Secret-free WAN, VPN server, and site-to-site VPN tunnel summaries. |
 | `unifi_wifi_and_dns` | `/v1/info`<br>`/v1/sites`<br>`/v1/sites/{siteId}/wifi/broadcasts` *(optional)*<br>`/v1/sites/{siteId}/dns/policies` *(optional)*<br>`/v1/sites/{siteId}/radius/profiles` *(optional)* | Optional filter: `site_id` (UUID). Secret-free SSID metadata (`id`, `name`, `enabled`, `type`, `security_protocol`, `network_id`, `broadcasting_frequencies`, `hide_name`, `client_isolation`), DNS records, and RADIUS profile metadata (`id`, `name`, `metadata`). Passphrases, PSKs, and RADIUS secrets are excluded. |
 | `unifi_audit_firewall` | `/v1/info`<br>`/v1/sites`<br>`/v1/sites/{siteId}/firewall/zones` *(optional)*<br>`/v1/sites/{siteId}/firewall/policies`<br>`/v1/sites/{siteId}/traffic-matching-lists` *(optional)*<br>`/v1/sites/{siteId}/acl-rules` *(optional)* | Optional filter: `site_id` (UUID). Pure read-only static audit returning sorted `findings`, `summary` (`high`, `warning`, `info`, `total`), and per-site totals (`zones`, `policies`, `traffic_matching_lists`, `acl_rules`). |
+| `unifi_acl_rules` | `/v1/info`<br>`/v1/sites`<br>`/v1/sites/{siteId}/acl-rules` *(optional)* | Optional filters: `site_id` (UUID), `enabled` (boolean). Returns secret-free allowlisted switch ACL rules (`id`, `name`, `description`, `enabled`, `index`, `type`, `action`, `protocol_filter`, `network_id_filter`, `source_filter`, `destination_filter`, `enforcing_device_filter`, metadata, `truncated` if nested slices exceed `200`) and per-site/total counts. |
+| `unifi_audit_gateway` | `/v1/info`<br>`/v1/sites`<br>Single-pass firewall audit inputs (`firewall/zones`, `firewall/policies`, `traffic-matching-lists`, `acl-rules`, plus `firewall/policies/ordering` when checking candidate shadowing)<br>`/v1/sites/{siteId}/devices` + `/{deviceId}` + `/statistics/latest` *(optional)*<br>`/v1/sites/{siteId}/wans` *(optional)*<br>`/v1/sites/{siteId}/wifi/broadcasts` *(optional)* | Optional filter: `site_id` (UUID). Composite read-only audit returning sorted `findings` (each tagged with `category`), `categories` (`{status, high, warning, info}`), `summary`, and `sites` totals (`devices`, `wans`, `wifi_broadcasts`, plus firewall totals). |
 
 #### Exact `unifi_device_health` Fields
 
@@ -58,6 +60,34 @@ All 9 diagnostic tools return the [`unifi-read.v1`](architecture.md#unifi-readv1
 | `UNSUPPORTED_WRITE_PROFILE` | `info` | `USER_DEFINED` policy contains one of the extended selector keys (`domainFilter`, `regionFilter`, `applicationFilter`, `applicationCategoryFilter`, `siteToSiteVpnTunnelFilter`, `ipv6IidFilter`, `typenameFilter`). |
 | `UNREFERENCED_TRAFFIC_LIST` | `info` | Traffic matching list is not referenced by any firewall policy (skipped when the policy scan is truncated). |
 
+#### Exact `unifi_audit_gateway` Categories & Finding Codes
+
+`internal/diagnostics/gateway_audit.go` groups findings across 5 categories (`firewall_hygiene`, `segmentation_logging`, `wifi_dns`, `physical_devices`, `wan_vpn`), each reporting `status` (`"pass"`, `"warning"`, or `"high"`), `high`, `warning`, and `info`. It includes all 7 `unifi_audit_firewall` codes (`ALLOW_WITHOUT_LOGGING` mapped to `segmentation_logging`; the other 6 mapped to `firewall_hygiene`) plus these 7 additional codes:
+
+| Code | Severity | Category | Condition |
+| --- | --- | --- | --- |
+| `SHADOWED_POLICY` | `warning` | `firewall_hygiene` | Enabled `USER_DEFINED` policy (non-sentinel index) is preceded by an earlier enabled catch-all (`ALLOW`/`BLOCK`/`REJECT`) covering its IP/protocol scope in the same zone pair. |
+| `DEVICE_OFFLINE` | `high` | `physical_devices` | Device `state` is not `ONLINE`. |
+| `HIGH_DEVICE_LOAD` | `warning` | `physical_devices` | Device CPU or memory utilization is `>= 85.0%`. |
+| `DEGRADED_LINK_SPEED` | `warning` | `physical_devices` | Port is `UP` below `1000` Mbps while `max_speed_mbps >= 1000`. |
+| `WEAK_WIFI_SECURITY` | `high` | `wifi_dns` | Enabled Wi-Fi broadcast uses `OPEN` or `WEP` (excludes `ENHANCED_OPEN` / `OWE`). |
+| `GUEST_WIFI_NO_ISOLATION` | `warning` | `wifi_dns` | Enabled guest/hotspot Wi-Fi broadcast has `client_isolation: false`. |
+| `WAN_DEGRADED` | `high` | `wan_vpn` | Enabled WAN interface `state` is not `UP`, `CONNECTED`, `ONLINE`, or `ACTIVE`. |
+
+### Optional Gateway OS SSH Tools (7 tools, not Controller API)
+
+When `UNIFI_GATEWAY_SSH_HOST`, `UNIFI_GATEWAY_SSH_KEY_FILE`, and `UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE` are configured (plus optional `UNIFI_GATEWAY_SSH_USER` default `root`, `UNIFI_GATEWAY_SSH_PORT` default `22`, `UNIFI_GATEWAY_SSH_TIMEOUT_SECONDS` default `20`), 7 zero-argument read-only tools return `unifi-gateway-os.v1` envelopes (`schema`, `observed_at`, `command_group`, `output`, `truncated`) over hardened OpenSSH (`StrictHostKeyChecking=yes`, zero runtime TOFU, `8,192`-byte truncation, `8,256`-byte refusal, sensitive-material refusal):
+
+| MCP Tool | `command_group` | Fixed Read-Only Command(s) |
+| --- | --- | --- |
+| `unifi_device_info` | `device_info` | `uname -a`, `cat /etc/os-release` |
+| `unifi_uptime` | `uptime` | `uptime`, `cat /proc/loadavg` |
+| `unifi_memory_storage` | `memory_storage` | `free -m`, `df -h /`, `df -h /mnt/data 2>/dev/null \|\| true` |
+| `unifi_network_interfaces` | `network_interfaces` | `ip -br addr show` |
+| `unifi_routes` | `routes` | `ip route show`, `ip -6 route show 2>/dev/null \|\| true`, `ip rule show` |
+| `unifi_wireguard_tunnels` | `wireguard_tunnels` | `ip -br addr show type wireguard` |
+| `unifi_key_processes` | `key_processes` | Bounded `ps` / `awk` for `dnsmasq\|miniupnpd\|mongod\|ubios-udapi-server` (max 40 lines) |
+
 ### Mode 2 Approval, Status & Listing Tools (10 tools)
 
 Preview calls use **only `GET`** against the controller. Writes execute strictly inside `unifi-firewall-executor` after Ed25519 grant verification and drift re-check.
@@ -82,7 +112,7 @@ Preview calls use **only `GET`** against the controller. Writes execute strictly
 
 ### Mode 3 Direct Mutation Tools (8 tools, opt-in only)
 
-When launched with both `--unsafe-direct-writes` and `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`, the server exposes these 8 tools alongside the 9 diagnostic tools. All 8 declare `ToolAnnotations`: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`. Single-operation tools perform the same preview, drift re-check, single write (no replay), and single-pass read-back as Mode 2; `unifi_firewall_batch_direct` runs the shared sequential batch engine with per-step read-back and panic recovery. All 8 emit `unifi.direct.outcome` JSON to `stderr`:
+When launched with both `--unsafe-direct-writes` and `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`, the server exposes these 8 tools alongside the 11 diagnostic tools (`19` total; `26` with optional Gateway OS SSH). All 8 declare `ToolAnnotations`: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`. Single-operation tools perform the same preview, drift re-check, single write (no replay), and single-pass read-back as Mode 2; `unifi_firewall_batch_direct` runs the shared sequential batch engine with per-step read-back and panic recovery. All 8 emit `unifi.direct.outcome` JSON to `stderr`:
 
 - `unifi_firewall_create_direct`
 - `unifi_firewall_update_direct`
