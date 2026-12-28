@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v1.1.0...v1.2.0) (2026-12-28)
+
+
+### Features
+
+* **audit:** add unifi_acl_rules, unifi_audit_gateway, schema compaction, and 5 gateway prompts ([#110](https://github.com/mikomiel/unifi-agent-mcp/issues/110)) ([35bc500](https://github.com/mikomiel/unifi-agent-mcp/commit/35bc500f8eca580963060fee92bf95a2e3a7e248))
+* **broker:** add Component-Version header, upgrade guide, proxy templates, and 2-track agent setup ([#108](https://github.com/mikomiel/unifi-agent-mcp/issues/108)) ([a275c4a](https://github.com/mikomiel/unifi-agent-mcp/commit/a275c4a3bf5a0dd472b1e78c24f64d523ce43675))
+* **cli:** add --check, doctor, pin-cert, and init-scope subcommands ([#111](https://github.com/mikomiel/unifi-agent-mcp/issues/111)) ([6c5f51d](https://github.com/mikomiel/unifi-agent-mcp/commit/6c5f51d4e41ec2a9a2372495d7c70d9e62242b9d))
+* **cli:** add check-update subcommand and --demo synthetic sandbox ([#115](https://github.com/mikomiel/unifi-agent-mcp/issues/115)) ([b696a25](https://github.com/mikomiel/unifi-agent-mcp/commit/b696a25642d85ca0fca6bac1b74cc2e53f769e07))
+* **gateway:** add opt-in read-only UniFi Gateway OS SSH diagnostics ([#109](https://github.com/mikomiel/unifi-agent-mcp/issues/109)) ([37c2a82](https://github.com/mikomiel/unifi-agent-mcp/commit/37c2a828401c9217f618facedb7dfb0078ac97f9)), refs [#105](https://github.com/mikomiel/unifi-agent-mcp/issues/105)
+* **release:** add Windows wheels, standalone archives, and GHCR OCI image ([#116](https://github.com/mikomiel/unifi-agent-mcp/issues/116)) ([8bf330f](https://github.com/mikomiel/unifi-agent-mcp/commit/8bf330fea0d95ba49db529b9d9600309097749c9)), refs [#98](https://github.com/mikomiel/unifi-agent-mcp/issues/98)
+
+
+### Bug Fixes
+
+* **gatewayssh:** add Windows build support and Wave 1 cleanups ([#113](https://github.com/mikomiel/unifi-agent-mcp/issues/113)) ([9f0b9c7](https://github.com/mikomiel/unifi-agent-mcp/commit/9f0b9c769758e43df13ea14ee0d28f2fa5d7f2c0))
+
 ## [1.1.0](https://github.com/mikomiel/unifi-agent-mcp/compare/v1.0.1...v1.1.0) (2026-12-27)
 
 
