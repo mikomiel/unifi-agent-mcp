@@ -21,7 +21,7 @@ def test_contract_cases_are_unique_and_well_formed() -> None:
     assert len(cases) >= 40
     ids = [case["id"] for case in cases]
     assert len(ids) == len(set(ids))
-    allowed_kinds = {"mcp_tool", "http_health", "executor", "startup_refusal"}
+    allowed_kinds = {"mcp_tool", "http_health", "executor", "startup_refusal", "cli"}
     for case in cases:
         assert case["kind"] in allowed_kinds
 
