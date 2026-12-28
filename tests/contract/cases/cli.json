@@ -1,0 +1,343 @@
+{
+  "cases": [
+    {
+      "id": "cli:server-check-valid-mode1",
+      "kind": "cli",
+      "args_cli": ["--check"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${CONTROLLER_CERT}"
+      },
+      "expect_exit_code": 0,
+      "stdout_contains": ["ok"],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "cli:server-check-missing-api-key",
+      "kind": "cli",
+      "args_cli": ["--check"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_API_NOT_CONFIGURED"]
+    },
+    {
+      "id": "cli:server-check-expired-pin",
+      "kind": "cli",
+      "args_cli": ["--check"],
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${EXPIRED_CERT}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_TLS_FAILED", "expired"],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "cli:server-check-with-version",
+      "kind": "cli",
+      "args_cli": ["--check", "--version"],
+      "env": {},
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG", "--check"]
+    },
+    {
+      "id": "cli:executor-check-valid",
+      "kind": "cli",
+      "target": "executor",
+      "args_cli": ["--check"],
+      "env": {
+        "UNIFI_BROKER_EXECUTOR_IDENTITY": "${EXECUTOR_IDENTITY}",
+        "UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE": "${SIGNING_PUB_FILE}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_BROKER_URL": "https://broker.example.test",
+        "UNIFI_BROKER_CA_FILE": "${CA_CERT}",
+        "UNIFI_BROKER_CLIENT_CERT_FILE": "${CLIENT_CERT}",
+        "UNIFI_BROKER_CLIENT_KEY_FILE": "${CLIENT_KEY}",
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${CONTROLLER_CERT}"
+      },
+      "expect_exit_code": 0,
+      "stdout_contains": ["ok"],
+      "stderr_excludes": ["${WRITE_KEY}"]
+    },
+    {
+      "id": "cli:executor-check-expired-pin",
+      "kind": "cli",
+      "target": "executor",
+      "args_cli": ["--check"],
+      "env": {
+        "UNIFI_BROKER_EXECUTOR_IDENTITY": "${EXECUTOR_IDENTITY}",
+        "UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE": "${SIGNING_PUB_FILE}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_BROKER_URL": "https://broker.example.test",
+        "UNIFI_BROKER_CA_FILE": "${CA_CERT}",
+        "UNIFI_BROKER_CLIENT_CERT_FILE": "${CLIENT_CERT}",
+        "UNIFI_BROKER_CLIENT_KEY_FILE": "${CLIENT_KEY}",
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${EXPIRED_CERT}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_TLS_FAILED", "expired"],
+      "stderr_excludes": ["${WRITE_KEY}"]
+    },
+    {
+      "id": "cli:server-doctor-mode1-healthy",
+      "kind": "cli",
+      "use_unifi": true,
+      "args_cli": ["doctor", "--json"],
+      "env": {
+        "UNIFI_NETWORK_URL": "${CONTROLLER_URL}",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${CONTROLLER_CERT}"
+      },
+      "expect_exit_code": 0,
+      "expect_stdout_json": {
+        "ok": true,
+        "checks": [
+          {"name": "config", "status": "ok"},
+          {"name": "tls_pin", "status": "warn"},
+          {"name": "controller_info", "status": "ok"},
+          {"name": "controller_sites", "status": "ok"},
+          {"name": "v11_endpoints", "status": "ok"}
+        ]
+      },
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "cli:server-doctor-mode2-healthy",
+      "kind": "cli",
+      "use_unifi": true,
+      "use_broker": true,
+      "args_cli": ["doctor", "--json"],
+      "env": {
+        "UNIFI_NETWORK_URL": "${CONTROLLER_URL}",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${CONTROLLER_CERT}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_MCP_ISOLATED_APPROVAL": "1",
+        "UNIFI_BROKER_URL": "${BROKER_URL}",
+        "UNIFI_BROKER_CA_FILE": "${CA_CERT}",
+        "UNIFI_BROKER_CLIENT_CERT_FILE": "${CLIENT_CERT}",
+        "UNIFI_BROKER_CLIENT_KEY_FILE": "${CLIENT_KEY}"
+      },
+      "expect_exit_code": 0,
+      "expect_stdout_json": {
+        "ok": true,
+        "checks": [
+          {"name": "config", "status": "ok"},
+          {"name": "tls_pin", "status": "warn"},
+          {"name": "controller_info", "status": "ok"},
+          {"name": "controller_sites", "status": "ok"},
+          {"name": "v11_endpoints", "status": "ok"},
+          {"name": "scope_uuids", "status": "ok"},
+          {"name": "broker_mtls", "status": "ok"}
+        ]
+      },
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "cli:server-doctor-invalid-config",
+      "kind": "cli",
+      "args_cli": ["doctor", "--json"],
+      "env": {},
+      "expect_exit_code": 2,
+      "expect_stdout_json": {
+        "ok": false,
+        "checks": [
+          {"name": "config", "status": "fail"},
+          {"name": "tls_pin", "status": "not_checked"},
+          {"name": "controller_info", "status": "not_checked"},
+          {"name": "controller_sites", "status": "not_checked"},
+          {"name": "v11_endpoints", "status": "not_checked"}
+        ]
+      }
+    },
+    {
+      "id": "cli:executor-doctor-healthy",
+      "kind": "cli",
+      "target": "executor",
+      "use_unifi": true,
+      "use_broker": true,
+      "args_cli": ["doctor", "--json"],
+      "env": {
+        "UNIFI_BROKER_EXECUTOR_IDENTITY": "${EXECUTOR_IDENTITY}",
+        "UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE": "${SIGNING_PUB_FILE}",
+        "UNIFI_FIREWALL_SCOPE_FILE": "${SCOPE_FILE}",
+        "UNIFI_BROKER_URL": "${BROKER_URL}",
+        "UNIFI_BROKER_CA_FILE": "${CA_CERT}",
+        "UNIFI_BROKER_CLIENT_CERT_FILE": "${CLIENT_CERT}",
+        "UNIFI_BROKER_CLIENT_KEY_FILE": "${CLIENT_KEY}",
+        "UNIFI_NETWORK_URL": "${CONTROLLER_URL}",
+        "UNIFI_NETWORK_WRITE_KEY": "${WRITE_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${CONTROLLER_CERT}"
+      },
+      "expect_exit_code": 0,
+      "expect_stdout_json": {
+        "ok": true,
+        "checks": [
+          {"name": "config", "status": "ok"},
+          {"name": "signing_key", "status": "ok"},
+          {"name": "tls_pin", "status": "warn"},
+          {"name": "controller_info", "status": "ok"},
+          {"name": "scope_uuids", "status": "ok"},
+          {"name": "broker_mtls", "status": "ok"}
+        ]
+      },
+      "stderr_excludes": ["${WRITE_KEY}"]
+    },
+    {
+      "id": "cli:pin-cert-requires-yes-non-tty",
+      "kind": "cli",
+      "stdin_pipe": true,
+      "args_cli": [
+        "pin-cert",
+        "--url",
+        "https://controller.example.test",
+        "--out",
+        "${CASE_DIR}/pinned.pem"
+      ],
+      "env": {},
+      "expect_exit_code": 2,
+      "stderr_contains": ["--yes"]
+    },
+    {
+      "id": "cli:pin-cert-writes-single-pem",
+      "kind": "cli",
+      "use_unifi": true,
+      "args_cli": [
+        "pin-cert",
+        "--url",
+        "${CONTROLLER_URL}",
+        "--out",
+        "${CASE_DIR}/pinned.pem",
+        "--yes"
+      ],
+      "env": {},
+      "expect_exit_code": 0,
+      "stderr_contains": ["SHA-256:"],
+      "expect_pem_cert_file": "${CASE_DIR}/pinned.pem"
+    },
+    {
+      "id": "cli:init-scope-stdout-fail-closed",
+      "kind": "cli",
+      "use_unifi": true,
+      "args_cli": ["init-scope"],
+      "env": {
+        "UNIFI_NETWORK_URL": "${CONTROLLER_URL}",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${CONTROLLER_CERT}"
+      },
+      "expect_exit_code": 0,
+      "expect_stdout_json": {
+        "$exact": {
+          "targets": [],
+          "protected_policy_ids": [],
+          "allow_reorder": false,
+          "traffic_list_sites": [],
+          "traffic_list_exceptions": {}
+        }
+      },
+      "stderr_contains": [
+        "SITE_UUID",
+        "${SITE_ID}",
+        "${SOURCE_ZONE_ID}",
+        "${DEST_ZONE_ID}",
+        "fail-closed"
+      ],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "cli:init-scope-writes-and-refuses-overwrite",
+      "kind": "cli",
+      "use_unifi": true,
+      "env": {
+        "UNIFI_NETWORK_URL": "${CONTROLLER_URL}",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_NETWORK_PINNED_CERT_FILE": "${CONTROLLER_CERT}"
+      },
+      "steps": [
+        {
+          "args_cli": [
+            "init-scope",
+            "--out-scope",
+            "${CASE_DIR}/scope.json",
+            "--out-broker-policy",
+            "${CASE_DIR}/broker-policy.json",
+            "--site-id",
+            "${SITE_ID}",
+            "--source-zone",
+            "${SOURCE_ZONE_ID}",
+            "--destination-zone",
+            "${DEST_ZONE_ID}"
+          ],
+          "expect_exit_code": 0,
+          "stderr_contains": [
+            "SITE_UUID",
+            "${SITE_ID}",
+            "${SOURCE_ZONE_ID}",
+            "${DEST_ZONE_ID}"
+          ],
+          "stderr_excludes": ["${API_KEY}"],
+          "expect_files_json": {
+            "${CASE_DIR}/scope.json": {
+              "$exact": {
+                "targets": [
+                  {
+                    "site_id": "${SITE_ID}",
+                    "source_zone": "${SOURCE_ZONE_ID}",
+                    "destination_zone": "${DEST_ZONE_ID}"
+                  }
+                ],
+                "protected_policy_ids": [],
+                "allow_reorder": false,
+                "traffic_list_sites": [],
+                "traffic_list_exceptions": {}
+              }
+            },
+            "${CASE_DIR}/broker-policy.json": {
+              "targets": {
+                "$exact": [
+                  {
+                    "site_id": "${SITE_ID}",
+                    "source_zone": "${SOURCE_ZONE_ID}",
+                    "destination_zone": "${DEST_ZONE_ID}"
+                  }
+                ]
+              },
+              "allow_reorder": false,
+              "traffic_list_sites": {
+                "$exact": []
+              },
+              "labels": {
+                "sites": {
+                  "${SITE_ID}": "Lab Site"
+                },
+                "zones": {
+                  "${SOURCE_ZONE_ID}": "CorpZone",
+                  "${DEST_ZONE_ID}": "ServerZone"
+                }
+              }
+            }
+          }
+        },
+        {
+          "args_cli": [
+            "init-scope",
+            "--out-scope",
+            "${CASE_DIR}/scope.json"
+          ],
+          "expect_exit_code": 1,
+          "stderr_contains": ["refusing to overwrite"],
+          "stderr_excludes": ["${API_KEY}"],
+          "expect_files_unchanged": ["${CASE_DIR}/scope.json"]
+        }
+      ]
+    }
+  ]
+}

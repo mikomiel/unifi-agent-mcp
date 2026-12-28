@@ -378,6 +378,43 @@
       "expect_exit_code": 2,
       "stderr_contains": ["UNIFI_MCP_CONFIG"],
       "stderr_excludes": ["${WRITE_KEY}", "${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-gateway-ssh-secondary-without-host",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_GATEWAY_SSH_USER": "readonly"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG", "UNIFI_GATEWAY_SSH_HOST"],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-gateway-ssh-missing-key-file",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_GATEWAY_SSH_HOST": "192.0.2.1"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG", "UNIFI_GATEWAY_SSH_KEY_FILE"],
+      "stderr_excludes": ["${API_KEY}"]
+    },
+    {
+      "id": "startup:refuses-gateway-ssh-missing-known-hosts-file",
+      "kind": "startup_refusal",
+      "env": {
+        "UNIFI_NETWORK_URL": "https://controller.example.test",
+        "UNIFI_NETWORK_API_KEY": "${API_KEY}",
+        "UNIFI_GATEWAY_SSH_HOST": "192.0.2.1",
+        "UNIFI_GATEWAY_SSH_KEY_FILE": "${CLIENT_KEY}"
+      },
+      "expect_exit_code": 2,
+      "stderr_contains": ["UNIFI_MCP_CONFIG", "UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE"],
+      "stderr_excludes": ["${API_KEY}"]
     }
   ]
 }

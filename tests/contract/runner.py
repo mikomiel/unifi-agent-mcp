@@ -37,6 +37,7 @@ try:
         TEMPLATE_VARS,
         WRITE_KEY,
         EphemeralPKI,
+        _run_openssl,
         create_ephemeral_pki,
     )
 except ImportError:
@@ -49,6 +50,7 @@ except ImportError:
         TEMPLATE_VARS,
         WRITE_KEY,
         EphemeralPKI,
+        _run_openssl,
         create_ephemeral_pki,
     )
 
@@ -677,6 +679,100 @@ class _HttpSession:
                 self._proc.wait(timeout=2)
 
 
+def _generate_expired_cert(root: Path) -> Path:
+    """Generate an expired self-signed X.509 leaf cert using portable openssl ca."""
+    cert_path = root / "expired.crt"
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        ca_dir = Path(tmp)
+        key_path = ca_dir / "expired.key"
+        csr_path = ca_dir / "expired.csr"
+        db_path = ca_dir / "index.txt"
+        serial_path = ca_dir / "serial"
+        newcerts_dir = ca_dir / "newcerts"
+        cnf_path = ca_dir / "openssl.cnf"
+        db_path.write_text("", encoding="utf-8")
+        serial_path.write_text("01\n", encoding="utf-8")
+        newcerts_dir.mkdir()
+        cnf_path.write_text(
+            "[ ca ]\n"
+            "default_ca = CA_default\n"
+            "[ CA_default ]\n"
+            f"dir = {ca_dir}\n"
+            f"database = {db_path}\n"
+            f"new_certs_dir = {newcerts_dir}\n"
+            f"serial = {serial_path}\n"
+            "default_md = sha256\n"
+            "policy = policy_any\n"
+            "unique_subject = no\n"
+            "[ policy_any ]\n"
+            "commonName = supplied\n",
+            encoding="utf-8",
+        )
+        _run_openssl(
+            [
+                "req",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-keyout",
+                str(key_path),
+                "-out",
+                str(csr_path),
+                "-subj",
+                "/CN=expired.example.test",
+            ]
+        )
+        _run_openssl(
+            [
+                "ca",
+                "-batch",
+                "-selfsign",
+                "-notext",
+                "-config",
+                str(cnf_path),
+                "-keyfile",
+                str(key_path),
+                "-in",
+                str(csr_path),
+                "-out",
+                str(cert_path),
+                "-startdate",
+                "20200101000000Z",
+                "-enddate",
+                "20200102000000Z",
+            ]
+        )
+    return cert_path
+
+
+def _assert_single_pem_cert(path: Path) -> None:
+    """Assert ``path`` contains strictly one valid X.509 CERTIFICATE PEM block."""
+    if not path.is_file():
+        raise ContractFailure(f"expected PEM certificate file {path} to exist")
+    raw = path.read_text(encoding="utf-8")
+    begins = re.findall(r"-----BEGIN ([A-Z0-9 ]+)-----", raw)
+    ends = re.findall(r"-----END ([A-Z0-9 ]+)-----", raw)
+    if begins != ["CERTIFICATE"] or ends != ["CERTIFICATE"]:
+        raise ContractFailure(
+            f"expected exactly one CERTIFICATE PEM block in {path.name}, "
+            f"got begins={begins!r} ends={ends!r}"
+        )
+    remainder = re.sub(
+        r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
+        "",
+        raw,
+        count=1,
+        flags=re.DOTALL,
+    )
+    if remainder.strip():
+        raise ContractFailure(
+            f"unexpected content outside CERTIFICATE PEM block in {path.name}"
+        )
+    _run_openssl(["x509", "-in", str(path), "-noout"])
+
+
 class ContractRunner:
     """Orchestrates ephemeral PKI, fake servers, MCP profiles, and test execution."""
 
@@ -685,6 +781,7 @@ class ContractRunner:
         self.executor_cmd = executor_cmd
         self._tmpdir = tempfile.TemporaryDirectory(prefix="unifi-contract-")
         self.pki: EphemeralPKI = create_ephemeral_pki(Path(self._tmpdir.name))
+        self.expired_cert: Path = _generate_expired_cert(self.pki.root)
         self.unifi = FakeUniFiServer(self.pki.controller_cert, self.pki.controller_key)
         self.broker = FakeBrokerServer(
             self.pki.broker_cert, self.pki.broker_key, self.pki.ca_cert
@@ -1140,9 +1237,14 @@ class ContractRunner:
             broker.stop()
             unifi.stop()
 
-    def _run_startup_refusal(self, case: dict[str, Any]) -> None:
-        env = self._base_env()
-        file_map = {
+    def _file_map(
+        self,
+        *,
+        case_dir: Path | None = None,
+        controller_url: str | None = None,
+        broker_url: str | None = None,
+    ) -> dict[str, str]:
+        mapping = {
             "SCOPE_FILE": str(self.pki.scope_file),
             "EMPTY_FILE": str(self.pki.empty_file),
             "MISSING_FILE": str(self.pki.root / "does-not-exist.key"),
@@ -1152,6 +1254,7 @@ class ContractRunner:
             "WRITE_KEY_FILE": str(self.pki.write_key_file),
             "SIGNING_PUB_FILE": str(self.pki.signing_pub_ssh),
             "CONTROLLER_CERT": str(self.pki.controller_cert),
+            "EXPIRED_CERT": str(self.expired_cert),
             "CA_CERT": str(self.pki.ca_cert),
             "CLIENT_CERT": str(self.pki.client_cert),
             "CLIENT_KEY": str(self.pki.client_key),
@@ -1160,49 +1263,182 @@ class ContractRunner:
             "REQUEST_TOKEN": REQUEST_TOKEN,
             "WRITE_KEY": WRITE_KEY,
         }
-        raw_env = _substitute(case.get("env", {}), file_map)
+        if case_dir is not None:
+            mapping["CASE_DIR"] = str(case_dir)
+        if controller_url is not None:
+            mapping["CONTROLLER_URL"] = controller_url
+        if broker_url is not None:
+            mapping["BROKER_URL"] = broker_url
+        return mapping
+
+    def _run_subprocess_step(
+        self,
+        base_env: dict[str, str],
+        target: str | None,
+        spec: dict[str, Any],
+        file_map: dict[str, str],
+        *,
+        default_exit_code: int,
+    ) -> None:
+        env = dict(base_env)
+        raw_env = _substitute(spec.get("env", {}), file_map)
         for k, v in raw_env.items():
             if v is None:
                 env.pop(k, None)
             else:
                 env[k] = str(v)
 
-        cmd = (
-            self.executor_cmd
-            if case.get("target") == "executor"
-            else self.server_cmd
+        unchanged_paths = [
+            Path(p)
+            for p in _substitute(spec.get("expect_files_unchanged", []), file_map)
+        ]
+        snapshots: dict[Path, bytes] = {}
+        for path in unchanged_paths:
+            if not path.is_file():
+                raise ContractFailure(
+                    f"expected existing file before step for unchanged check: {path}"
+                )
+            snapshots[path] = path.read_bytes()
+
+        cmd = self.executor_cmd if target == "executor" else self.server_cmd
+        args_cli = _substitute(spec.get("args_cli", []), file_map)
+        stdin_kwargs: dict[str, Any] = (
+            {"input": ""}
+            if spec.get("stdin_pipe")
+            else {"stdin": subprocess.DEVNULL}
         )
-        args_cli = _substitute(case.get("args_cli", []), file_map)
         proc = subprocess.run(
             [*cmd, *args_cli],
             env=env,
-            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=PROCESS_TIMEOUT_S,
             check=False,
+            **stdin_kwargs,
         )
-        expected_rc = case.get("expect_exit_code", 2)
+        expected_rc = spec.get("expect_exit_code", default_exit_code)
         if proc.returncode != expected_rc:
             raise ContractFailure(
                 f"expected exit {expected_rc}, got {proc.returncode}; "
-                f"stderr={proc.stderr!r}"
+                f"stdout={proc.stdout!r}; stderr={proc.stderr!r}"
             )
-        for needle in _substitute(case.get("stdout_contains", []), file_map):
+        for needle in _substitute(spec.get("stdout_contains", []), file_map):
             if needle not in proc.stdout:
                 raise ContractFailure(
                     f"expected stdout to contain {needle!r}, got {proc.stdout!r}"
                 )
-        for needle in _substitute(case.get("stderr_contains", []), file_map):
+        for needle in _substitute(spec.get("stderr_contains", []), file_map):
             if needle not in proc.stderr:
                 raise ContractFailure(
                     f"expected stderr to contain {needle!r}, got {proc.stderr!r}"
                 )
-        for forbidden in _substitute(case.get("stderr_excludes", []), file_map):
+        for forbidden in _substitute(spec.get("stderr_excludes", []), file_map):
             if forbidden in proc.stderr:
                 raise ContractFailure(
                     f"stderr leaked forbidden string {forbidden!r}"
                 )
+        if "expect_stdout_json" in spec:
+            try:
+                parsed = json.loads(proc.stdout)
+            except ValueError as exc:
+                raise ContractFailure(
+                    f"expected pure JSON stdout, got {proc.stdout!r}: {exc}"
+                ) from exc
+            _check(
+                _substitute(spec["expect_stdout_json"], file_map),
+                parsed,
+                "$.stdout_json",
+            )
+        if "expect_pem_cert_file" in spec:
+            cert_path = Path(_substitute(spec["expect_pem_cert_file"], file_map))
+            _assert_single_pem_cert(cert_path)
+        for raw_path, want in spec.get("expect_files_json", {}).items():
+            file_path = Path(_substitute(raw_path, file_map))
+            if not file_path.is_file():
+                raise ContractFailure(f"expected JSON file {file_path} to exist")
+            try:
+                parsed = json.loads(file_path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                raise ContractFailure(
+                    f"expected valid JSON in {file_path.name}: {exc}"
+                ) from exc
+            _check(
+                _substitute(want, file_map),
+                parsed,
+                f"$.files[{file_path.name}]",
+            )
+        for path, before in snapshots.items():
+            if not path.is_file():
+                raise ContractFailure(f"expected file {path} to remain after step")
+            if path.read_bytes() != before:
+                raise ContractFailure(
+                    f"expected file {path.name} bytes to remain unchanged"
+                )
+
+    def _run_startup_refusal(self, case: dict[str, Any]) -> None:
+        self._run_subprocess_step(
+            self._base_env(),
+            case.get("target"),
+            case,
+            self._file_map(),
+            default_exit_code=2,
+        )
+
+    def _run_cli(self, case: dict[str, Any]) -> None:
+        unifi: FakeUniFiServer | None = None
+        broker: FakeBrokerServer | None = None
+        try:
+            if case.get("use_unifi"):
+                unifi = FakeUniFiServer(
+                    self.pki.controller_cert, self.pki.controller_key
+                )
+                unifi.start()
+                unifi.reset(
+                    state_override=case.get("controller_state"),
+                    faults=case.get("controller_faults"),
+                )
+            if case.get("use_broker"):
+                broker = FakeBrokerServer(
+                    self.pki.broker_cert, self.pki.broker_key, self.pki.ca_cert
+                )
+                broker.start()
+                broker.reset(faults=case.get("broker_faults"))
+
+            with tempfile.TemporaryDirectory(dir=self.pki.root) as case_tmp:
+                file_map = self._file_map(
+                    case_dir=Path(case_tmp),
+                    controller_url=unifi.base_url if unifi is not None else None,
+                    broker_url=broker.base_url if broker is not None else None,
+                )
+                base_env = self._base_env()
+                if "steps" in case:
+                    shared_env = _substitute(case.get("env", {}), file_map)
+                    for k, v in shared_env.items():
+                        if v is None:
+                            base_env.pop(k, None)
+                        else:
+                            base_env[k] = str(v)
+                    for step in case["steps"]:
+                        self._run_subprocess_step(
+                            base_env,
+                            step.get("target", case.get("target")),
+                            step,
+                            file_map,
+                            default_exit_code=0,
+                        )
+                else:
+                    self._run_subprocess_step(
+                        base_env,
+                        case.get("target"),
+                        case,
+                        file_map,
+                        default_exit_code=0,
+                    )
+        finally:
+            if broker is not None:
+                broker.stop()
+            if unifi is not None:
+                unifi.stop()
 
     def _prestart_profiles(self, profiles: list[str]) -> None:
         missing = [p for p in dict.fromkeys(profiles) if p not in self._sessions]
@@ -1238,7 +1474,7 @@ class ContractRunner:
         mcp_cases: list[tuple[int, dict[str, Any]]] = []
         isolated_cases: list[tuple[int, dict[str, Any]]] = []
         for idx, case in enumerate(cases):
-            if case["kind"] in ("startup_refusal", "executor"):
+            if case["kind"] in ("startup_refusal", "executor", "cli"):
                 isolated_cases.append((idx, case))
             else:
                 mcp_cases.append((idx, case))
@@ -1253,6 +1489,8 @@ class ContractRunner:
                     self._run_executor(case)
                 elif case["kind"] == "startup_refusal":
                     self._run_startup_refusal(case)
+                elif case["kind"] == "cli":
+                    self._run_cli(case)
                 else:
                     raise ContractFailure(f"unknown case kind: {case['kind']}")
                 return idx, {
