@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	stdruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +223,9 @@ func TestSDNotifyAndNotifier(t *testing.T) {
 	}
 	if runtime.SDNotify("relative.sock", "READY=1") {
 		t.Fatal("relative socket path must return false")
+	}
+	if stdruntime.GOOS == "windows" {
+		t.Skip("unixgram sockets are unavailable on Windows")
 	}
 
 	sockPath := filepath.Join(t.TempDir(), "notify.sock")

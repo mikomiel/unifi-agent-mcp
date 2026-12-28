@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	stdruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -543,6 +544,9 @@ func TestServeHTTPRefusesNonLoopbackPostBind(t *testing.T) {
 }
 
 func TestSDNotifyLifecycle(t *testing.T) {
+	if stdruntime.GOOS == "windows" {
+		t.Skip("unixgram sockets are unavailable on Windows")
+	}
 	sockPath := filepath.Join(t.TempDir(), "notify.sock")
 	pc, err := net.ListenPacket("unixgram", sockPath)
 	if err != nil {
@@ -641,7 +645,11 @@ func TestHelpers(t *testing.T) {
 }
 
 func TestSubprocessBinaryBoundary(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), binaryName)
+	binName := binaryName
+	if stdruntime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), binName)
 	build := exec.Command("go", "build", "-trimpath", "-o", bin, ".")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {

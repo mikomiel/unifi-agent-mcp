@@ -1,12 +1,14 @@
 name: release wheels
 
-# Shows before a release that the wheels still build. This is not a required check:
-# with a path filter, a required check would never start for other changes.
+# Shows before a release that the wheels, archives, and image still build. This is not a required
+# check: with a path filter, a required check would never start for other changes.
 on:
   pull_request:
     paths:
       - scripts/build_wheels.py
       - go.mod
+      - Dockerfile
+      - .dockerignore
       - .github/workflows/release.yml
       - .github/workflows/release-wheels.yml
       - .github/workflows/release-please.yml
@@ -27,14 +29,134 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build the linux/amd64 wheel and run both programs from it
+      - name: Build the wheels and archives for Linux and Windows
         run: |
           # The tag exists only on this runner. Go reads the program version from it.
           git tag v0.0.1
-          python3 scripts/build_wheels.py --only linux/amd64 0.0.1 "$RUNNER_TEMP/dist"
+          for platform in linux/amd64 windows/amd64 windows/arm64; do
+            python3 scripts/build_wheels.py --only "$platform" --archives "$RUNNER_TEMP/archives" \
+              0.0.1 "$RUNNER_TEMP/dist"
+          done
+      # Not `release-*`: that is the name of the files of a release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: checked-windows-wheels
+          path: ${{ runner.temp }}/dist/*-win_*.whl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: checked-windows-archives
+          path: ${{ runner.temp }}/archives/*_windows_*.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - name: Run both programs from the linux/amd64 wheel and archive
+        run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --no-index "$RUNNER_TEMP"/dist/*.whl
-          server="$("$RUNNER_TEMP/venv/bin/unifi-agent-mcp" --version)"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --no-index \
+            "$RUNNER_TEMP"/dist/*-manylinux_*_x86_64.whl
+          for binary in unifi-agent-mcp unifi-firewall-executor; do
+            printed="$("$RUNNER_TEMP/venv/bin/$binary" --version)"
+            test "$printed" = "$binary 0.0.1"
+          done
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xzf "$RUNNER_TEMP/archives/unifi-agent-mcp_0.0.1_linux_amd64.tar.gz" \
+            -C "$RUNNER_TEMP/unpacked"
+          top="$RUNNER_TEMP/unpacked/unifi-agent-mcp_0.0.1_linux_amd64"
+          test -f "$top/licenses/LICENSE"
+          for binary in unifi-agent-mcp unifi-firewall-executor; do
+            printed="$("$top/$binary" --version)"
+            test "$printed" = "$binary 0.0.1"
+          done
+      - name: Build the image for linux/amd64 and smoke-test both binaries
+        env:
+          IMAGE: unifi-agent-mcp:check
+        run: |
+          mkdir dist
+          cp "$RUNNER_TEMP"/dist/*-manylinux_*.whl dist/
+          docker build --platform linux/amd64 --tag "$IMAGE" .
+          label="$(docker inspect --format '{{index .Config.Labels "io.modelcontextprotocol.server.name"}}' "$IMAGE")"
+          test "$label" = "io.github.mikomiel/unifi-agent-mcp"
+          run=(docker run -i --rm --network none --read-only --cap-drop=ALL)
+          server="$("${run[@]}" "$IMAGE" --version)"
           test "$server" = "unifi-agent-mcp 0.0.1"
-          executor="$("$RUNNER_TEMP/venv/bin/unifi-firewall-executor" --version)"
+          executor="$("${run[@]}" --entrypoint /usr/local/bin/unifi-firewall-executor "$IMAGE" --version)"
           test "$executor" = "unifi-firewall-executor 0.0.1"
+
+          answers="$RUNNER_TEMP/answers"
+          touch "$answers"
+          wait_for() {
+            for _ in $(seq 60); do
+              if grep -Eq "\"id\": *$1[,}]" "$answers"; then return; fi
+              sleep 0.5
+            done
+            echo "no answer to request $1" >&2
+          }
+          # shellcheck disable=SC2094  # The loop reads the answers while the server writes them.
+          {
+            echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}'
+            wait_for 1
+            echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            echo '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+            # The end of the input stops the server, so wait for the last answer.
+            wait_for 2
+          } | "${run[@]}" "$IMAGE" --demo > "$answers"
+          jq -se 'any(.[]; .id == 1 and .result.serverInfo.version == "0.0.1")' "$answers"
+          jq -se 'any(.[] | select(.id == 2) | .result.tools[]; .name == "unifi_config_map")' "$answers"
+
+  windows:
+    needs: wheel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: amd64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: checked-windows-wheels
+          path: dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: checked-windows-archives
+          path: archives/
+      - name: Verify both programs from the wheel and the archive
+        shell: bash
+        env:
+          VERSION: 0.0.1
+          WHEEL_OS: win
+          ARCH: ${{ matrix.arch }}
+        run: |
+          python=python3 programs="$RUNNER_TEMP/venv/bin" suffix=""
+          if [ "$RUNNER_OS" = Windows ]; then
+            python=python programs="$RUNNER_TEMP/venv/Scripts" suffix=".exe"
+          fi
+          "$python" -m venv "$RUNNER_TEMP/venv"
+          "$programs/pip" install --disable-pip-version-check --no-index \
+            dist/*-"$WHEEL_OS"_*"$ARCH".whl
+          for binary in unifi-agent-mcp unifi-firewall-executor; do
+            printed="$("$programs/$binary$suffix" --version)"
+            test "$printed" = "$binary $VERSION"
+          done
+          "$python" -I - "$ARCH" "$VERSION" "$RUNNER_TEMP/unpacked" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          arch, version, dest = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+          dest.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(f"archives/unifi-agent-mcp_{version}_windows_{arch}.zip") as zf:
+              zf.extractall(dest)
+          PY
+          top="$RUNNER_TEMP/unpacked/unifi-agent-mcp_${VERSION}_windows_${ARCH}"
+          test -f "$top/licenses/LICENSE"
+          for binary in unifi-agent-mcp unifi-firewall-executor; do
+            printed="$("$top/$binary.exe" --version)"
+            test "$printed" = "$binary $VERSION"
+          done
