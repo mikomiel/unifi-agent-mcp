@@ -91,6 +91,14 @@ func dispatchSubcommand(ctx context.Context, args []string, env runtime.Env, std
 			Stderr: stderr,
 		})
 		return true, code
+	case "check-update":
+		code := cli.RunCheckUpdate(ctx, cli.CheckUpdateOptions{
+			Args:           args[1:],
+			CurrentVersion: runtime.Version(version),
+			Stdout:         stdout,
+			Stderr:         stderr,
+		})
+		return true, code
 	default:
 		return false, 0
 	}
