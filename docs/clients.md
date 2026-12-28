@@ -6,8 +6,9 @@ Copy-paste setup snippets for connecting common MCP clients to `unifi-agent-mcp`
 
 - **UniFi Network Integration API URL:** `https://controller.example.test/proxy/network/integration`
 - **Viewer API key file:** create a read-only Viewer key under **UniFi Network → Integrations**, save it to a local file readable only by you (`chmod 600 /path/to/viewer.key`), and keep write keys out of the MCP process in Mode 1 and Mode 2.
-- **Self-signed controller certificate (optional):** set `UNIFI_NETWORK_PINNED_CERT_FILE` to a single unexpired controller leaf certificate PEM.
-- **Package runner:** install [uv](https://docs.astral.sh/uv/) so clients can run `uvx unifi-agent-mcp` (static Go binaries inside platform wheels; zero Python runtime overhead). Alternatively, install permanently with `uv tool install unifi-agent-mcp` or `pipx install unifi-agent-mcp`.
+- **Self-signed controller certificate (optional):** set `UNIFI_NETWORK_PINNED_CERT_FILE` to a single unexpired controller leaf certificate PEM (use `unifi-agent-mcp pin-cert` to inspect the SHA-256 fingerprint and save it).
+- **Package runner:** install [uv](https://docs.astral.sh/uv/) so clients can run `uvx unifi-agent-mcp` (static Go binaries inside platform wheels for Linux, macOS, and Windows `amd64`/`arm64`; zero Python runtime overhead). Alternatively, install with `uv tool install unifi-agent-mcp` or `pipx install unifi-agent-mcp`, download standalone release archives (`tar.gz` / `.zip` with `SHA256SUMS` and `gh attestation verify`), or run `ghcr.io/mikomiel/unifi-agent-mcp`. Official MCP Registry (`server.json`), `.mcpb`, and Homebrew are planned follow-ups.
+- **Try without a controller:** run `unifi-agent-mcp --demo` to serve synthetic read-only UniFi Network 11 data offline (refuses `UNIFI_GATEWAY_SSH_*`, scope, broker, token, and write-key settings). Use `--check`, `doctor [--json]`, or `check-update [--json]` for preflight and update checks.
 
 > **Tip:** Never commit API keys to project-level MCP configuration files. Prefer `UNIFI_NETWORK_API_KEY_FILE` (pointing to a `0600` file) or your client's secret-prompt mechanism.
 
@@ -45,7 +46,7 @@ Config file location:
 
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
 - **Linux:** `~/.config/Claude/claude_desktop_config.json`
-- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json` — **unsupported on native Windows** until native Windows wheels land (issue `#98`). On Windows today, run an MCP client inside WSL2 using the Linux wheel instead of running `uvx` directly from native Windows Claude Desktop.
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json` — native Windows wheels (`win_amd64`, `win_arm64`) work directly via `uvx` / `pip`, or inside WSL2 with the Linux wheel.
 
 ```json
 {
@@ -171,7 +172,7 @@ Omit `headers` only when the server runs with `UNIFI_MCP_ISOLATED_APPROVAL=1` be
 
 When connecting to a Mode 2 approval server (`UNIFI_FIREWALL_SCOPE_FILE` set) over `streamable-http`:
 
-- **Bearer-token loopback mode (default):** clients must send `Authorization: Bearer <token>` using either `UNIFI_MCP_READ_TOKEN` (9 diagnostic tools) or `UNIFI_MCP_REQUEST_TOKEN` (all 19 tools). Place a TLS reverse proxy in front of the loopback port if remote clients connect.
+- **Bearer-token loopback mode (default):** clients must send `Authorization: Bearer <token>` using either `UNIFI_MCP_READ_TOKEN` (11 diagnostic tools; 18 with optional Gateway OS SSH) or `UNIFI_MCP_REQUEST_TOKEN` (all 21 tools; 28 with optional Gateway OS SSH). Place a TLS reverse proxy in front of the loopback port if remote clients connect.
 - **Isolated approval-endpoint mode (`UNIFI_MCP_ISOLATED_APPROVAL=1`):** omits MCP bearer tokens for clients that cannot attach custom `Authorization` headers. Restrict access to authorized requester hosts at the network or host-firewall layer.
 
 See [deployment.md](deployment.md) for full `systemd`, mTLS, `nftables`, and `privilege-broker` setup details.

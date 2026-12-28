@@ -4,47 +4,49 @@ UniFi Agent MCP v1 is implemented in Go (`go 1.27.5`) with a single direct exter
 
 Package layout:
 
-- `cmd/unifi-agent-mcp` — MCP server CLI (`stdio`, `streamable-http`, `http`, `sse`, Modes 1–3, `GET /health`, bearer-token auth, `sd_notify`).
-- `cmd/unifi-firewall-executor` — trusted Mode 2 executor CLI (one-shot drain or `1`–`60` s polling daemon, `sd_notify`).
+- `cmd/unifi-agent-mcp` — MCP server CLI (`stdio`, `streamable-http`, `http`, `sse`, Modes 1–3, `--check`, `--demo`, `doctor`, `pin-cert`, `init-scope`, `check-update`, `GET /health`, bearer-token auth, `sd_notify`).
+- `cmd/unifi-firewall-executor` — trusted Mode 2 executor CLI (`--check`, `doctor`, one-shot drain or `1`–`60` s polling daemon, `sd_notify`).
+- `internal/cli` — operator CLI helpers (`doctor`, `pin-cert`, `init-scope`, `check-update`, and synthetic `--demo` UniFi Network 11 client).
+- `internal/gatewayssh` — optional hardened read-only OpenSSH diagnostic client (7 fixed command groups, strict `known_hosts` pinning, `unifi-gateway-os.v1` envelope).
 - `internal/runtime` — CLI helpers, `*_FILE` mutually exclusive secret loading, strict parsers, named configuration errors, `sd_notify`, and JSON-line logging.
 - `internal/unifi` — pooled TLS-pinned Integration API client, redirect refusal, 1 MiB cap, path guard, `?filter=` fallback, bounded concurrent detail fetches, and stable `UNIFI_*` error codes.
 - `internal/policy` — canonical JSON/SHA-256 encoder, extended UniFi `10.6+`/`11.1+` selector schemas, `PolicyScope`, reorder permutation validation, traffic matching list rules, fail-closed `ScanReferences`, and proposal parsing.
 - `internal/broker` — mTLS broker client, capability header, `GET /v1/unifi/requests` listing, HTTP `429` handling, and OpenSSH Ed25519 grant verification.
 - `internal/firewall` — shared preview, drift `Recheck`, single-write dispatch, read-back verification, Mode 2 executor loop (`RunReady` / `Serve`), and Mode 3 direct execution (`ExecuteDirect`).
-- `internal/diagnostics` — 9 read-only diagnostic builders returning secret-free `unifi-read.v1` envelopes.
-- `internal/tools` — MCP tool registration, typed write `InputSchema` definitions, tool display `Title`s, `ToolAnnotations`, mode-aware `ServerInstructions`, and curated MCP `Prompts` across Modes 1, 2, and 3.
+- `internal/diagnostics` — 11 read-only diagnostic builders (including `acl.go` and `gateway_audit.go`) returning secret-free `unifi-read.v1` envelopes.
+- `internal/tools` — MCP tool registration (including optional Gateway OS SSH tools), typed write `InputSchema` definitions, tool display `Title`s, `ToolAnnotations`, mode-aware `ServerInstructions`, and curated MCP `Prompts` across Modes 1, 2, and 3.
 
 For step-by-step installation and `systemd` setup, see [deployment.md](deployment.md). For endpoint mappings and controller quirks, see [unifi-api-reference.md](unifi-api-reference.md). For day-2 recovery procedures, see [runbooks.md](runbooks.md).
 
 ## Trust Boundaries & Security Modes
 
-Every mode targets the official UniFi Network Integration API over HTTPS (system trust store by default, or one pinned unexpired leaf certificate via `UNIFI_NETWORK_PINNED_CERT_FILE`). Each mode also sets tailored `InitializeResult.Instructions` (`ReadOnlyInstructions`, `ApprovalInstructions`, `DirectInstructions`), populates human-friendly `Tool.Title` values on all registered tools, exposes typed JSON Schema definitions for `rule`, `edit`, and `traffic_list` write arguments (shared across Modes 2 and 3, keeping `enabled` omitted on creates), and registers curated read-first MCP `Prompts` (`audit-firewall`, `trace-client`, `device-health-check`, `plan-firewall-change`, plus `recover-uncertain-request` in Mode 2).
+Every mode targets the official UniFi Network Integration API over HTTPS (system trust store by default, or one pinned unexpired leaf certificate via `UNIFI_NETWORK_PINNED_CERT_FILE`). Each mode also sets tailored `InitializeResult.Instructions` (`ReadOnlyInstructions`, `ApprovalInstructions`, `DirectInstructions`), populates human-friendly `Tool.Title` values on all registered tools, exposes typed JSON Schema definitions for `rule`, `edit`, and `traffic_list` write arguments (shared across Modes 2 and 3, keeping `enabled` omitted on creates), and registers curated read-first MCP `Prompts` (`9` in Modes 1 and 3: `audit-firewall`, `trace-client`, `device-health-check`, `plan-firewall-change`, `audit-gateway`, `audit-vpn-isolation`, `audit-wifi-and-physical`, `audit-iot-segmentation`, `plan-mode2-migration`; `10` in Mode 2 adding `recover-uncertain-request`).
 
 | Mode | Tools | Recommended Use | Controller Credential in MCP | Write Path | Write Approval |
 | --- | --- | --- | --- | --- | --- |
-| **Mode 1: Read-Only** (default) | 9 diagnostic | Safe default for inspection and diagnostics | Viewer API key (`UNIFI_NETWORK_API_KEY*`) | None (no write tools registered) | N/A |
-| **Mode 2: Passkey 2FA via `privilege-broker`** | 19 (9 diagnostic + 10 approval/status/list) | Production / homelab firewall & list changes | Viewer API key only; Site Admin write key isolated in `unifi-firewall-executor` | Separate `unifi-firewall-executor` verifies Ed25519 grant | Operator WebAuthn passkey ceremony bound to canonical proposal SHA-256 |
-| **Mode 3: Opt-In Unsafe Direct** | 17 (9 diagnostic + 8 `*_direct`) | Disposable labs or explicit single-operator risk acceptance (**not recommended**) | Site Admin write key directly in MCP process | Direct from MCP process to controller (`ExecuteDirect` / `ExecuteBatchDirect`) | None (double opt-in + hard blocks + `unifi.direct.outcome` audit log) |
+| **Mode 1: Read-Only** (default) | 11 diagnostic *(18 with SSH)* | Safe default for inspection and diagnostics | Viewer API key (`UNIFI_NETWORK_API_KEY*`) | None (no write tools registered) | N/A |
+| **Mode 2: Passkey 2FA via `privilege-broker`** | 21 (11 diagnostic + 10 approval/status/list; *28 with SSH; read token = 11 / 18*) | Production / homelab firewall & list changes | Viewer API key only; Site Admin write key isolated in `unifi-firewall-executor` | Separate `unifi-firewall-executor` verifies Ed25519 grant | Operator WebAuthn passkey ceremony bound to canonical proposal SHA-256 |
+| **Mode 3: Opt-In Unsafe Direct** | 19 (11 diagnostic + 8 `*_direct`; *26 with SSH*) | Disposable labs or explicit single-operator risk acceptance (**not recommended**) | Site Admin write key directly in MCP process | Direct from MCP process to controller (`ExecuteDirect` / `ExecuteBatchDirect`) | None (double opt-in + hard blocks + `unifi.direct.outcome` audit log) |
 
 ### Mode 1: Read-Only (Default)
 
 When `UNIFI_FIREWALL_SCOPE_FILE` is unset and `--unsafe-direct-writes` is not passed, `unifi-agent-mcp`:
 
-- Registers only the 9 read-only diagnostic tools (`unifi_config_map`, `unifi_active_clients`, `unifi_firewall_policies`, `unifi_trace_endpoint`, `unifi_traffic_matching_lists`, `unifi_device_health`, `unifi_wan_vpn_status`, `unifi_wifi_and_dns`, `unifi_audit_firewall`).
+- Registers only the 11 read-only diagnostic tools (`unifi_config_map`, `unifi_active_clients`, `unifi_firewall_policies`, `unifi_trace_endpoint`, `unifi_traffic_matching_lists`, `unifi_device_health`, `unifi_wan_vpn_status`, `unifi_wifi_and_dns`, `unifi_audit_firewall`, `unifi_acl_rules`, `unifi_audit_gateway`), plus 7 optional Gateway OS SSH tools (`18` total) if `UNIFI_GATEWAY_SSH_*` is configured.
 - Uses `stdio` by default (`UNIFI_MCP_TRANSPORT` also accepts `http`, `sse`, or `streamable-http` on loopback, or non-loopback only with `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`).
 - Refuses startup (exit code `2`) if any `UNIFI_MCP_READ_TOKEN*`, `UNIFI_MCP_REQUEST_TOKEN*`, `UNIFI_NETWORK_WRITE_KEY*`, or `UNIFI_MCP_ISOLATED_APPROVAL=1` setting is present.
 - Issues fixed `GET` requests under `/v1/` only.
 
 ### Mode 2: Passkey 2FA via `privilege-broker` (Recommended for Writes)
 
-Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes all 19 tools (9 read-only diagnostic + 10 approval proposal/status/list tools incl. `unifi_firewall_batch_request` and `unifi_firewall_list_requests`), backed by [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.12.0` or later (`0.4.0+` only with earlier single-operation releases; `unifi-firewall-executor` `1.1.0+`, `policy_batch`, and `GET /v1/unifi/requests` require `0.12.0+`). Two distinct OS accounts hold non-overlapping credentials:
+Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes all 21 tools (11 read-only diagnostic + 10 approval proposal/status/list tools incl. `unifi_firewall_batch_request` and `unifi_firewall_list_requests`; `28` with optional Gateway OS SSH), backed by [privilege-broker](https://github.com/mikomiel/privilege-broker) `0.12.0` or later (`0.4.0+` only with earlier single-operation releases; `unifi-firewall-executor` `1.1.0+`, `policy_batch`, and `GET /v1/unifi/requests` require `0.12.0+`). Two distinct OS accounts hold non-overlapping credentials:
 
 - **`unifi-firewall-mcp`** (requester process):
   - Holds only the read-only **Viewer** API key (`UNIFI_NETWORK_API_KEY` or `UNIFI_NETWORK_API_KEY_FILE`) and its requester mTLS client cert/key.
   - Cannot read the write key, executor mTLS key, or sign grants.
   - Validates requests against `scope.json` and builds canonical previews, then submits proposals to the broker. Never writes to the controller.
   - Serves either:
-    - **Bearer-token loopback mode (default):** binds strictly to loopback (`127.0.0.1`, `::1`, or `localhost`) over an HTTP transport (`streamable-http`, `http`, or `sse`), enforcing distinct >= 32-character `UNIFI_MCP_READ_TOKEN*` (9 diagnostic tools) and `UNIFI_MCP_REQUEST_TOKEN*` (all 19 tools) via constant-time SHA-256 comparison.
+    - **Bearer-token loopback mode (default):** binds strictly to loopback (`127.0.0.1`, `::1`, or `localhost`) over an HTTP transport (`streamable-http`, `http`, or `sse`), enforcing distinct >= 32-character `UNIFI_MCP_READ_TOKEN*` (11 diagnostic tools; 18 with SSH) and `UNIFI_MCP_REQUEST_TOKEN*` (all 21 tools; 28 with SSH) via constant-time SHA-256 comparison.
     - **Isolated approval-endpoint mode (`UNIFI_MCP_ISOLATED_APPROVAL=1`):** omits MCP bearer tokens and refuses startup if any `UNIFI_MCP_*_TOKEN*` variable is set or if binding non-loopback without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. Network admission (for example, `nftables` allowlisting `198.51.100.10` / `198.51.100.20`) must restrict the port to authorized requesters.
 - **`privilege-broker` (`0.12.0+`)** (approval & grant authority):
   - Enforces independent requester/executor mTLS identities, `executor_sources` IP allowlists, and its mirrored `UNIFI_BROKER_POLICY_FILE` (`targets`, `allow_reorder`, `traffic_list_sites`).
@@ -58,7 +60,7 @@ Setting `UNIFI_FIREWALL_SCOPE_FILE` (without `--unsafe-direct-writes`) exposes a
 
 ### Mode 3: Opt-In Unsafe Direct (Shipped, Not Recommended)
 
-Mode 3 supports autonomous direct writes without per-change passkey approval and exposes 17 tools (9 diagnostic + 8 `*_direct` mutation tools, including `unifi_firewall_batch_direct`):
+Mode 3 supports autonomous direct writes without per-change passkey approval and exposes 19 tools (11 diagnostic + 8 `*_direct` mutation tools, including `unifi_firewall_batch_direct`; `26` with optional Gateway OS SSH):
 
 - **Double opt-in required:** both CLI flag `--unsafe-direct-writes` **and** environment variable `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`. Missing either half, setting the wrong value, combining Mode 3 with `UNIFI_BROKER_URL` or `UNIFI_MCP_ISOLATED_APPROVAL=1`, or setting any `UNIFI_MCP_*_TOKEN*` fails closed with exit code `2`.
 - **Fail-closed transport / auth surface:** `stdio` or loopback HTTP by default; refuses non-loopback HTTP unless `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` is explicitly set.
@@ -70,6 +72,12 @@ Mode 3 supports autonomous direct writes without per-change passkey approval and
 - **Preserved guardrails:** canonical schema validation, fail-closed traffic-list reference scans (`UNIFI_SCAN_INCOMPLETE`), single-write dispatch with no replay, and single-pass post-write read-back verification.
 - **Hard-blocked in every mode (1, 2, and 3, including `--unsafe-direct-unscoped`):** modifying or deleting `SYSTEM_DEFINED` rules, default-index (`2147483647`) rules, VLAN/network deletion, firewall zone deletion, device unadoption, and secret disclosure.
 - **MCP annotations:** all 8 `*_direct` tools declare `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`.
+
+### Optional Gateway OS SSH (Disabled by Default)
+
+When `UNIFI_GATEWAY_SSH_HOST`, `UNIFI_GATEWAY_SSH_KEY_FILE`, and `UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE` are set (plus optional `UNIFI_GATEWAY_SSH_USER` default `root`, `UNIFI_GATEWAY_SSH_PORT` default `22`, `UNIFI_GATEWAY_SSH_TIMEOUT_SECONDS` default `20`), `unifi-agent-mcp` registers 7 zero-argument read-only tools returning bounded `unifi-gateway-os.v1` envelopes (`schema`, `observed_at`, `command_group`, `output`, `truncated`). Setting any secondary `UNIFI_GATEWAY_SSH_*` variable without `UNIFI_GATEWAY_SSH_HOST` (or setting any `UNIFI_GATEWAY_SSH_*` variable with `--demo`) fails startup with exit code `2`.
+
+OpenSSH runs with `-F <nullDev>`, `-T`, `IdentitiesOnly=yes`, `BatchMode=yes`, `ConnectTimeout=5`, `StrictHostKeyChecking=yes`, `UpdateHostKeys=no`, `GlobalKnownHostsFile=<nullDev>`, `CheckHostIP=no`, `ControlMaster=no`, `ControlPath=none`, `ForwardAgent=no`, `ClearAllForwardings=yes`, and `PermitLocalCommand=no` — **zero runtime TOFU**. Combined command output is capped at `8,192` bytes (`truncated: true` above that), refused above `8,256` bytes (`UNIFI_RESPONSE_INVALID`), and refused on sensitive-material markers (e.g., `PRIVATE KEY`).
 
 ## Data-Flow Diagrams
 
@@ -147,7 +155,7 @@ For `create` and `traffic_list_create`, if the initial write response was lost b
 
 ## `unifi-read.v1` Response Envelope
 
-All 9 read-only diagnostic tools return a versioned JSON envelope (`unifi.APISchema = "unifi-read.v1"`):
+All 11 read-only diagnostic tools return a versioned JSON envelope (`unifi.APISchema = "unifi-read.v1"`):
 
 ```json
 {
@@ -321,7 +329,7 @@ Daemon mode (`UNIFI_FIREWALL_EXECUTOR_INTERVAL_SECONDS=1..60`) keeps polling acr
 | `unifi-agent-mcp` (`stdio`) idle RSS / peak RSS (1 `unifi_config_map`) | `10.73 MiB` / `13.19 MiB` |
 | `unifi-agent-mcp` (`http`) idle RSS / peak RSS (1 `unifi_config_map`) | `10.59 MiB` / `12.96 MiB` |
 | `unifi-firewall-executor` daemon idle RSS / peak RSS (after 1st poll) | `9.50 MiB` / `9.50 MiB` |
-| Packaging & runtime | Static `CGO_ENABLED=0` Go `1.27.5` binaries in 4-platform PyPI wheels (`linux`/`darwin` × `amd64`/`arm64`), no Python runtime overhead |
+| Packaging & runtime | Static `CGO_ENABLED=0` Go `1.27.5` binaries in 6-platform PyPI wheels (`linux`/`darwin`/`windows` × `amd64`/`arm64`), standalone `tar.gz`/`.zip` archives, and multi-arch GHCR OCI image (`ghcr.io/mikomiel/unifi-agent-mcp`), no Python runtime overhead |
 | HTTP transport | Shared persistent `http.Transport` with `Proxy: nil`, TLS 1.2+, leaf pin, redirect refusal, 1 MiB cap |
 | Detail fetches | Bounded concurrent (`MaxDetailConcurrency = 4`) |
 | Policy filtering | Server-side `?filter=` with automatic client-side fallback on HTTP `400` or `404` |
