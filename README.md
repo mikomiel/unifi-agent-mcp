@@ -1,17 +1,17 @@
 # UniFi Agent MCP
 
-**Static Go MCP server for UniFi Network** (~10 MiB idle RSS, ~3–4 ms startup, zero Python runtime overhead) with 9 read-only UniFi v11 diagnostic tools and guarded firewall and traffic matching list management.
+**Static Go MCP server for UniFi Network** (~10 MiB idle RSS, ~3–4 ms startup, zero Python runtime overhead) with 11 read-only UniFi v11 diagnostic tools (18 with optional read-only Gateway OS SSH) and guarded firewall and traffic matching list management.
 Starts read-only by default, with opt-in passkey 2FA approvals via [privilege-broker](https://github.com/mikomiel/privilege-broker) and an opt-in `--unsafe-direct-writes` ("YOLO") mode for disposable labs.
 
 | Mode | Tools | Credential in MCP | Best For | Approval |
 | --- | --- | --- | --- | --- |
-| **Mode 1: Read-Only** *(default)* | 9 diagnostic | Viewer API key | Safe inspection, audits, tracing | None needed (no write tools) |
-| **Mode 2: Passkey 2FA** *(recommended for writes)* | 19 (9 read + 10 request/status/list) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.12.0+` (`0.4.0+` only with earlier `unifi-agent-mcp` single-operation releases) |
-| **Mode 3: Unsafe Direct ("YOLO")** *(not recommended)* | 17 (9 read + 8 `*_direct`) | Site Admin write key | Disposable labs / single-operator opt-in | None (double opt-in + hard blocks + audit log) |
+| **Mode 1: Read-Only** *(default)* | 11 diagnostic *(18 with SSH)* | Viewer API key | Safe inspection, audits, tracing | None needed (no write tools) |
+| **Mode 2: Passkey 2FA** *(recommended for writes)* | 21 (11 read + 10 request/status/list; *28 with SSH; read token = 11 / 18*) | Viewer API key only (`write.key` isolated in executor) | Homelab & production firewall changes | WebAuthn passkey via `privilege-broker` `0.12.0+` (`0.4.0+` only with earlier `unifi-agent-mcp` single-operation releases) |
+| **Mode 3: Unsafe Direct ("YOLO")** *(not recommended)* | 19 (11 read + 8 `*_direct`; *26 with SSH*) | Site Admin write key | Disposable labs / single-operator opt-in | None (double opt-in + hard blocks + audit log) |
 
 ### Why UniFi Agent MCP?
 
-- **Read-only by default:** starts with 9 diagnostic tools and a **Viewer** API key — zero write tools registered until you opt in.
+- **Read-only by default:** starts with 11 diagnostic tools (18 with optional Gateway OS SSH) and a **Viewer** API key — zero write tools registered until you opt in.
 - **Hardware passkey 2FA, not prompt-only `confirm=true`:** Mode 2 isolates the Site Admin write key inside `unifi-firewall-executor` and requires a WebAuthn passkey approval via [privilege-broker](https://github.com/mikomiel/privilege-broker) bound to the canonical proposal SHA-256.
 - **Official Integration API v1/v11, hard-blocked:** returns secret-free allowlisted `unifi-read.v1` envelopes and blocks `SYSTEM_DEFINED` rules, default-index (`2147483647`) rules, VLAN/zone deletion, and device unadoption in every mode.
 - **Static Go footprint:** ~10 MiB idle RSS and ~3–4 ms cold start with zero Python runtime overhead.
@@ -45,7 +45,7 @@ Paste one of these prompts into Claude Code, Codex CLI, OpenCode, or Cursor to h
 
 **Quick Read-Only / Unified Gateway Setup (Mode 1, default):**
 
-> Read `docs/agent-setup.md` (Track A) from a pinned release tag (for example `v1.1.0`) or local clone of `https://github.com/mikomiel/unifi-agent-mcp` and help me set up and verify read-only `unifi-agent-mcp`. Ask me first which MCP client, OS, controller URL, and TLS setup I use (and whether I plan to add optional read-only Gateway OS SSH once `v1.2.0+` ships). Help pin a self-signed controller leaf certificate only after I confirm its SHA-256 fingerprint, configure my client with a Viewer API key file, and run a first read-only `unifi_config_map` audit. Never ask me to paste secrets into chat, never disable TLS verification, and ask before running `sudo` or editing global client configs.
+> Read `docs/agent-setup.md` (Track A) from a pinned release tag (for example `v1.2.0`) or local clone of `https://github.com/mikomiel/unifi-agent-mcp` and help me set up and verify read-only `unifi-agent-mcp`. Ask me first which MCP client, OS, controller URL, and TLS setup I use (and whether I want optional read-only Gateway OS SSH, disabled by default). Help pin a self-signed controller leaf certificate via `unifi-agent-mcp pin-cert` only after I confirm its SHA-256 fingerprint, configure my client with a Viewer API key file, run `--check` / `doctor`, and run a first read-only `unifi_config_map` or `unifi_audit_gateway` audit. Never ask me to paste secrets into chat, never disable TLS verification, and ask before running `sudo` or editing global client configs.
 
 **Full Passkey 2FA Stack (`privilege-broker` `0.12.0+` + `unifi-agent-mcp` Mode 2):**
 
@@ -61,12 +61,14 @@ Paste one of these prompts into Claude Code, Codex CLI, OpenCode, or Cursor to h
 
 ## Install
 
-UniFi Agent MCP v1 ships static Go binaries (`unifi-agent-mcp` and `unifi-firewall-executor`) inside four platform wheels on [PyPI](https://pypi.org/project/unifi-agent-mcp/):
+UniFi Agent MCP v1 ships static Go binaries (`unifi-agent-mcp` and `unifi-firewall-executor`) inside six platform wheels on [PyPI](https://pypi.org/project/unifi-agent-mcp/):
 
 - `linux/amd64` (`manylinux_2_17_x86_64.musllinux_1_2_x86_64`)
 - `linux/arm64` (`manylinux_2_17_aarch64.musllinux_1_2_aarch64`)
 - `darwin/amd64` (`macosx_13_0_x86_64`)
 - `darwin/arm64` (`macosx_13_0_arm64`)
+- `windows/amd64` (`win_amd64`)
+- `windows/arm64` (`win_arm64`)
 
 There is no Python runtime overhead when running either binary. Use `uvx unifi-agent-mcp` as above, or install both binaries permanently with `uv tool install unifi-agent-mcp` or `pipx install unifi-agent-mcp`.
 
@@ -75,12 +77,17 @@ Measured Linux `amd64` footprint (PR `#80`):
 - Cold start: `3.43 ms` median (`unifi-agent-mcp --version`), `2.94 ms` median (`unifi-firewall-executor --version`), `4.22 ms` median (`stdio` `initialize` + `tools/list`).
 - Memory: `10.73 MiB` idle RSS (`13.19 MiB` peak) on `stdio`, `10.59 MiB` idle RSS (`12.96 MiB` peak) on HTTP, and `9.50 MiB` idle/peak RSS for `unifi-firewall-executor` after its first poll.
 
-Each [GitHub release](https://github.com/mikomiel/unifi-agent-mcp/releases) publishes the same four platform wheels as PyPI, with `SHA256SUMS` and build attestations:
+Each [GitHub release](https://github.com/mikomiel/unifi-agent-mcp/releases) publishes the six platform wheels, standalone release archives (`unifi-agent-mcp_<ver>_<os>_<arch>.tar.gz` / `.zip`), `SHA256SUMS` (plus a release-notes SHA-256 checksum table), build attestations, and a multi-arch OCI image at `ghcr.io/mikomiel/unifi-agent-mcp`:
 
 ```sh
-gh release download --repo mikomiel/unifi-agent-mcp --pattern '*.whl'
+gh release download --repo mikomiel/unifi-agent-mcp --pattern '*.whl' --pattern 'unifi-agent-mcp_*' --pattern SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify unifi_agent_mcp-*.whl --repo mikomiel/unifi-agent-mcp
 ```
+
+For container deployments, see the Compose and Podman Quadlet templates: [docker-compose.readonly.yml](docs/examples/docker-compose.readonly.yml), [docker-compose.mode2.yml](docs/examples/docker-compose.mode2.yml), [unifi-readonly-mcp.container](docs/examples/unifi-readonly-mcp.container), [unifi-firewall-mcp.container](docs/examples/unifi-firewall-mcp.container), and [unifi-firewall-executor.container](docs/examples/unifi-firewall-executor.container).
+
+Official MCP Registry (`server.json`), `.mcpb` bundles, and Homebrew formulas are planned follow-ups (not shipped in `v1.2.0`).
 
 ## Configure
 
@@ -90,9 +97,11 @@ TLS uses the system trust store by default. Set `UNIFI_NETWORK_PINNED_CERT_FILE`
 
 `unifi-agent-mcp` serves MCP over `stdio` by default (or set `UNIFI_MCP_TRANSPORT` to `streamable-http`, `http`, or `sse` on a loopback host, or on a non-loopback host with `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`). Read-only mode refuses `UNIFI_MCP_READ_TOKEN*`, `UNIFI_MCP_REQUEST_TOKEN*`, and `UNIFI_NETWORK_WRITE_KEY*` variables at startup. Over HTTP transports, `GET /health` responds `200` with `{"status": "ok", "service": "unifi-agent-mcp"}` without authentication, and `systemd` `sd_notify` emits `READY=1` after bind, periodic `WATCHDOG=1` heartbeats when `WatchdogSec` is configured, and `STOPPING=1` on shutdown.
 
+Built-in CLI helpers (`unifi-agent-mcp`): `--check` (offline config and cert-pin validation), `doctor [--json]` (live config, TLS, controller, scope, and broker preflight), `pin-cert` (interactive leaf-cert pin with SHA-256 confirmation), `init-scope` (UUID discovery and starter `scope.json` / broker policy), `check-update [--json]` (manual GitHub Releases check), and `--demo` (read-only synthetic UniFi Network 11 server with no controller connection). `unifi-firewall-executor` provides `--check` and `doctor [--json]`.
+
 ## Read-only diagnostic tools (Mode 1, default)
 
-When `UNIFI_FIREWALL_SCOPE_FILE` is unset, `unifi-agent-mcp` registers 9 curated read-only diagnostic tools. Every tool carries MCP `ToolAnnotations` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true`):
+When `UNIFI_FIREWALL_SCOPE_FILE` is unset, `unifi-agent-mcp` registers 11 curated read-only diagnostic tools (18 with optional Gateway OS SSH). Every tool carries MCP `ToolAnnotations` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true`):
 
 | Tool | Purpose |
 | --- | --- |
@@ -105,6 +114,16 @@ When `UNIFI_FIREWALL_SCOPE_FILE` is unset, `unifi-agent-mcp` registers 9 curated
 | `unifi_wan_vpn_status` | Summarize WAN links, VPN servers, and site-to-site VPN tunnels without secrets. |
 | `unifi_wifi_and_dns` | Inspect Wi-Fi broadcasts, DNS policies, and RADIUS profile metadata without secrets. |
 | `unifi_audit_firewall` | Static read-only audit of firewall policies, zones, traffic matching lists, and ACL rule presence. |
+| `unifi_acl_rules` | List secret-free switch ACL rules with optional `site_id` and `enabled` filters. |
+| `unifi_audit_gateway` | Five-category composite read-only UniFi Gateway security and health audit (`firewall_hygiene`, `segmentation_logging`, `wifi_dns`, `physical_devices`, `wan_vpn`). |
+
+### Optional read-only Gateway OS SSH (disabled by default)
+
+Setting `UNIFI_GATEWAY_SSH_HOST`, `UNIFI_GATEWAY_SSH_KEY_FILE`, and `UNIFI_GATEWAY_SSH_KNOWN_HOSTS_FILE` (plus optional `UNIFI_GATEWAY_SSH_USER` default `root`, `UNIFI_GATEWAY_SSH_PORT` default `22`, `UNIFI_GATEWAY_SSH_TIMEOUT_SECONDS` default `20`) adds 7 zero-argument read-only tools returning bounded `unifi-gateway-os.v1` envelopes over hardened OpenSSH (`StrictHostKeyChecking=yes`, zero runtime TOFU): `unifi_device_info`, `unifi_uptime`, `unifi_memory_storage`, `unifi_network_interfaces`, `unifi_routes`, `unifi_wireguard_tunnels`, and `unifi_key_processes`. `--demo` refuses `UNIFI_GATEWAY_SSH_*`.
+
+### Built-in MCP prompts
+
+Modes 1 and 3 register 9 read-first prompts (`10` in Mode 2 with `recover-uncertain-request`): `audit-firewall`, `trace-client`, `device-health-check`, `plan-firewall-change`, `audit-gateway`, `audit-vpn-isolation`, `audit-wifi-and-physical`, `audit-iot-segmentation`, and `plan-mode2-migration`.
 
 ## Enable firewall requests (Mode 2, recommended for writes)
 
@@ -135,7 +154,7 @@ Set `UNIFI_FIREWALL_SCOPE_FILE` to a JSON file that names what the service and e
 }
 ```
 
-Provide distinct, high-entropy `UNIFI_MCP_READ_TOKEN` and `UNIFI_MCP_REQUEST_TOKEN` values (or `UNIFI_MCP_READ_TOKEN_FILE` and `UNIFI_MCP_REQUEST_TOKEN_FILE`, never both), each at least 32 characters. By default, Mode 2 binds loopback on `UNIFI_MCP_PORT` (default `8080`) over `streamable-http` (or `sse` / `http` via `UNIFI_MCP_TRANSPORT`) and requires a TLS frontend for remote clients. The request token grants all 19 tools (9 diagnostic + 10 approval/status/list); the read token grants the 9 diagnostic tools.
+Provide distinct, high-entropy `UNIFI_MCP_READ_TOKEN` and `UNIFI_MCP_REQUEST_TOKEN` values (or `UNIFI_MCP_READ_TOKEN_FILE` and `UNIFI_MCP_REQUEST_TOKEN_FILE`, never both), each at least 32 characters. By default, Mode 2 binds loopback on `UNIFI_MCP_PORT` (default `8080`) over `streamable-http` (or `sse` / `http` via `UNIFI_MCP_TRANSPORT`) and requires a TLS frontend for remote clients. The request token grants all 21 tools (11 diagnostic + 10 approval/status/list; 28 with SSH); the read token grants the 11 diagnostic tools (18 with SSH).
 
 A dedicated endpoint can serve the approval tools without MCP bearer tokens by setting `UNIFI_MCP_ISOLATED_APPROVAL=1` on `unifi-agent-mcp`. The CLI refuses `UNIFI_MCP_ISOLATED_APPROVAL=1` if any `UNIFI_MCP_*_TOKEN*` variable is set, or if `UNIFI_MCP_HOST` is non-loopback without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1`. Restrict that endpoint with transport or host firewall admission. See the [deployment guide](docs/deployment.md), [architecture guide](docs/architecture.md), and blank templates in [examples](https://github.com/mikomiel/unifi-agent-mcp/tree/main/docs/examples).
 
@@ -193,7 +212,7 @@ For disposable labs or explicit single-operator risk acceptance without passkey 
 
 Missing either half, setting `UNIFI_BROKER_URL`, setting `UNIFI_MCP_ISOLATED_APPROVAL=1`, setting any `UNIFI_MCP_*_TOKEN*` variable, or binding non-loopback HTTP without `UNIFI_MCP_ALLOW_UNAUTHENTICATED=1` fails startup with exit code `2`. By default, Mode 3 still requires `UNIFI_FIREWALL_SCOPE_FILE`. Passing `--unsafe-direct-unscoped` (with `--unsafe-direct-writes`) waives site/zone targeting; if `UNIFI_FIREWALL_SCOPE_FILE` is still supplied, `protected_policy_ids`, `allow_reorder`, and `traffic_list_exceptions` remain enforced.
 
-Mode 3 registers the 9 diagnostic tools plus 8 distinct direct mutation tools (`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`):
+Mode 3 registers the 11 diagnostic tools plus 8 distinct direct mutation tools (19 total; 26 with SSH; `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`):
 
 - `unifi_firewall_create_direct`
 - `unifi_firewall_update_direct`
@@ -208,7 +227,7 @@ Mode 3 prints an unmistakable warning to `stderr` at startup, emits a non-secret
 
 ## Run the trusted executor
 
-Run `unifi-firewall-executor` with its own broker mTLS identity and controller credentials. Set `UNIFI_BROKER_EXECUTOR_IDENTITY` to the registered broker identity and `UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE` to the pinned OpenSSH Ed25519 public key. Give only this process `UNIFI_NETWORK_WRITE_KEY` or `UNIFI_NETWORK_WRITE_KEY_FILE`. Supply the same controller URL, trust configuration, and firewall scope file.
+Run `unifi-firewall-executor` with its own broker mTLS identity and controller credentials. Set `UNIFI_BROKER_EXECUTOR_IDENTITY` to the registered broker identity and `UNIFI_BROKER_SIGNING_PUBLIC_KEY_FILE` to the pinned OpenSSH Ed25519 public key. Give only this process `UNIFI_NETWORK_WRITE_KEY` or `UNIFI_NETWORK_WRITE_KEY_FILE`. Supply the same controller URL, trust configuration, and firewall scope file. Validate offline with `--check` or run live preflight checks with `doctor [--json]`.
 
 By default, each invocation drains the bounded approved and recovery queues once without aborting early and exits:
 
