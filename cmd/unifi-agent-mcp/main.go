@@ -132,7 +132,7 @@ func buildServers(cfg loadedConfig, stderr io.Writer) (*mcp.Server, *mcp.Server,
 		gatewaySSH = cfg.gatewaySSH
 	}
 	backend := tools.Backend{
-		Diagnostics: cfg.readAPI,
+		Diagnostics: cfg.diagAPI,
 		Controller:  cfg.ctrl,
 		Broker:      cfg.broker,
 		GatewaySSH:  gatewaySSH,
@@ -142,6 +142,9 @@ func buildServers(cfg loadedConfig, stderr io.Writer) (*mcp.Server, *mcp.Server,
 
 	switch cfg.mode {
 	case modeReadOnly:
+		if cfg.demo {
+			_, _ = fmt.Fprintln(stderr, "DEMO MODE: serving synthetic UniFi Network 11 data (read-only, no controller connection).")
+		}
 		readServer := tools.NewReadOnlyServer(impl, backend)
 		return readServer, readServer, nil
 	case modeApprovalIsolated:
@@ -152,7 +155,7 @@ func buildServers(cfg loadedConfig, stderr io.Writer) (*mcp.Server, *mcp.Server,
 		return nil, fullServer, nil
 	case modeApprovalBearer:
 		readServer := tools.NewReadOnlyServer(impl, tools.Backend{
-			Diagnostics: cfg.readAPI,
+			Diagnostics: cfg.diagAPI,
 			GatewaySSH:  gatewaySSH,
 			Stderr:      stderr,
 			Log:         log,
