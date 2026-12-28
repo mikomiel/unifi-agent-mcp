@@ -2,9 +2,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mikomiel/unifi-agent-mcp/internal/broker"
+	"github.com/mikomiel/unifi-agent-mcp/internal/cli"
 	"github.com/mikomiel/unifi-agent-mcp/internal/firewall"
 	"github.com/mikomiel/unifi-agent-mcp/internal/policy"
 	"github.com/mikomiel/unifi-agent-mcp/internal/runtime"
@@ -26,10 +29,18 @@ const binaryName = "unifi-firewall-executor"
 // version may be set at build time with -ldflags "-X main.version=...".
 var version string
 
+type executorCLIFlags struct {
+	showVersion bool
+	showHelp    bool
+	check       bool
+}
+
 type executorConfig struct {
 	identity    string
 	intervalSec int
 	hasInterval bool
+	baseURL     string
+	certPEM     string
 	pubKey      ed25519.PublicKey
 	scope       *policy.PolicyScope
 	brkClient   *broker.Client
@@ -55,17 +66,62 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.Writer, notify func(string) bool) int {
-	handled, code := runtime.RunBasicCLI(
-		binaryName,
-		"Apply firewall changes that an operator approved.",
-		version,
-		unifi.CodeExecutorConfig,
-		args,
-		stdout,
-		stderr,
-	)
-	if handled {
-		return code
+	if len(args) > 0 && args[0] == "doctor" {
+		dflags, helpText, showHelp, err := cli.ParseDoctorFlags(binaryName, args[1:], false)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "doctor: %s\n", err.Error())
+			return 2
+		}
+		if showHelp {
+			if _, werr := io.WriteString(stdout, helpText); werr != nil {
+				return 1
+			}
+			return 0
+		}
+		return cli.RunExecutorDoctor(ctx, cli.ExecutorDoctorOptions{
+			LoadConfig: func() (cli.ExecutorDoctorTarget, func(), error) {
+				cfg, err := loadConfig(env)
+				if err != nil {
+					return cli.ExecutorDoctorTarget{}, nil, err
+				}
+				cleanup := func() {
+					cfg.apiClient.CloseIdleConnections()
+					cfg.brkClient.CloseIdleConnections()
+				}
+				return cli.ExecutorDoctorTarget{
+					BaseURL:   cfg.baseURL,
+					CertPEM:   cfg.certPEM,
+					PublicKey: cfg.pubKey,
+					API:       cfg.apiClient,
+					Scope:     cfg.scope,
+					Broker:    cfg.brkClient,
+				}, cleanup, nil
+			},
+			JSON:   dflags.JSON,
+			Stdout: stdout,
+			Stderr: stderr,
+		})
+	}
+
+	flags, text, err := parseCLI(args)
+	if err != nil {
+		_, _ = fmt.Fprint(stderr, text)
+		if text == "" {
+			_, _ = fmt.Fprintln(stderr, err.Error())
+		}
+		return 2
+	}
+	if flags.showHelp {
+		if _, werr := io.WriteString(stdout, text); werr != nil {
+			return 1
+		}
+		return 0
+	}
+	if flags.showVersion {
+		if _, werr := fmt.Fprintln(stdout, binaryName, runtime.Version(version)); werr != nil {
+			return 1
+		}
+		return 0
 	}
 
 	cfg, err := loadConfig(env)
@@ -75,6 +131,17 @@ func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.
 	}
 	defer cfg.apiClient.CloseIdleConnections()
 	defer cfg.brkClient.CloseIdleConnections()
+
+	if flags.check {
+		if err := cli.ValidatePinnedCert(cfg.certPEM, time.Now().UTC()); err != nil {
+			_, _ = fmt.Fprintln(stderr, runtime.NewConfigError(unifi.CodeTLSFailed, "UNIFI_NETWORK_PINNED_CERT_FILE", err.Error()).Error())
+			return 2
+		}
+		if _, werr := fmt.Fprintln(stdout, "ok"); werr != nil {
+			return 1
+		}
+		return 0
+	}
 
 	ctrl := firewall.NewController(cfg.apiClient, cfg.scope, policy.ScopeOptions{})
 	if !cfg.hasInterval {
@@ -100,6 +167,36 @@ func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.
 		return 1
 	}
 	return 0
+}
+
+func parseCLI(args []string) (executorCLIFlags, string, error) {
+	fs := flag.NewFlagSet(binaryName, flag.ContinueOnError)
+	var out bytes.Buffer
+	fs.SetOutput(&out)
+	fs.Usage = func() {
+		fmt.Fprintf(&out, "Usage: %s [--version] [--help] [--check]\n", binaryName)
+		fmt.Fprintf(&out, "       %s doctor [--json]\n\n", binaryName)
+		fmt.Fprintln(&out, "Apply firewall changes that an operator approved.")
+		fmt.Fprintln(&out, "Configuration comes from the environment. See https://github.com/mikomiel/unifi-agent-mcp#readme")
+		fmt.Fprintln(&out, "\nOptions:")
+		fs.PrintDefaults()
+	}
+	var parsed executorCLIFlags
+	fs.BoolVar(&parsed.showVersion, "version", false, "print the version and exit")
+	fs.BoolVar(&parsed.check, "check", false, "validate environment configuration offline and exit")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return executorCLIFlags{showHelp: true}, out.String(), nil
+		}
+		return executorCLIFlags{}, out.String(), err
+	}
+	if fs.NArg() > 0 {
+		return executorCLIFlags{}, "", fmt.Errorf("%s: unexpected argument %q", unifi.CodeExecutorConfig, fs.Arg(0))
+	}
+	if parsed.check && parsed.showVersion {
+		return executorCLIFlags{}, "", runtime.NewConfigError(unifi.CodeExecutorConfig, "--check", "cannot be combined with --version")
+	}
+	return parsed, "", nil
 }
 
 func loadConfig(env runtime.Env) (executorConfig, error) {
@@ -151,8 +248,9 @@ func loadConfig(env runtime.Env) (executorConfig, error) {
 	if err != nil {
 		return executorConfig{}, err
 	}
+	baseURL := runtime.EnvGet(env, "UNIFI_NETWORK_URL")
 	apiCfg, err := unifi.NewConfig(
-		runtime.EnvGet(env, "UNIFI_NETWORK_URL"),
+		baseURL,
 		writeKey,
 		certPEM,
 		timeoutSec,
@@ -177,6 +275,8 @@ func loadConfig(env runtime.Env) (executorConfig, error) {
 		identity:    identity,
 		intervalSec: intervalSec,
 		hasInterval: hasInterval,
+		baseURL:     strings.TrimSpace(baseURL),
+		certPEM:     certPEM,
 		pubKey:      pubKey,
 		scope:       scope,
 		brkClient:   brkClient,

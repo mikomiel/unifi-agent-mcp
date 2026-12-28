@@ -45,6 +45,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.Writer, notify func(string) bool) int {
+	if handled, code := dispatchSubcommand(ctx, args, env, stdout, stderr); handled {
+		return code
+	}
+
 	flags, helpText, err := parseCLI(args)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err.Error())
@@ -69,6 +73,17 @@ func run(ctx context.Context, args []string, env runtime.Env, stdout, stderr io.
 		return 2
 	}
 	defer cfg.close()
+
+	if flags.check {
+		if err := validateCheckConfig(cfg); err != nil {
+			_, _ = fmt.Fprintln(stderr, err.Error())
+			return 2
+		}
+		if _, werr := fmt.Fprintln(stdout, "ok"); werr != nil {
+			return 1
+		}
+		return 0
+	}
 
 	readServer, fullServer, err := buildServers(cfg, stderr)
 	if err != nil {

@@ -52,6 +52,7 @@ const (
 type cliFlags struct {
 	showVersion          bool
 	showHelp             bool
+	check                bool
 	unsafeDirectWrites   bool
 	unsafeDirectUnscoped bool
 }
@@ -60,6 +61,9 @@ type loadedConfig struct {
 	mode             serverMode
 	unscoped         bool
 	scopeLoaded      bool
+	scope            *policy.PolicyScope
+	baseURL          string
+	certPEM          string
 	transport        string
 	host             string
 	port             int
@@ -92,7 +96,10 @@ func parseCLI(args []string) (cliFlags, string, error) {
 	var out bytes.Buffer
 	fs.SetOutput(&out)
 	fs.Usage = func() {
-		fmt.Fprintf(&out, "Usage: %s [--version] [--help] [--unsafe-direct-writes] [--unsafe-direct-unscoped]\n\n", binaryName)
+		fmt.Fprintf(&out, "Usage: %s [--version] [--help] [--check] [--unsafe-direct-writes] [--unsafe-direct-unscoped]\n", binaryName)
+		fmt.Fprintf(&out, "       %s doctor [--json] [--unsafe-direct-writes] [--unsafe-direct-unscoped]\n", binaryName)
+		fmt.Fprintf(&out, "       %s pin-cert --url <https-url> --out <path> [--yes] [--timeout <1..60>]\n", binaryName)
+		fmt.Fprintf(&out, "       %s init-scope [--out-scope <path>] [--out-broker-policy <path>] [--site-id <uuid> --source-zone <uuid> --destination-zone <uuid>]\n\n", binaryName)
 		fmt.Fprintln(&out, "MCP server for UniFi Network inspection and firewall requests.")
 		fmt.Fprintln(&out, "Configuration comes from the environment. See https://github.com/mikomiel/unifi-agent-mcp#readme")
 		fmt.Fprintln(&out, "\nOptions:")
@@ -100,6 +107,7 @@ func parseCLI(args []string) (cliFlags, string, error) {
 	}
 	var parsed cliFlags
 	fs.BoolVar(&parsed.showVersion, "version", false, "print the version and exit")
+	fs.BoolVar(&parsed.check, "check", false, "validate environment configuration offline and exit")
 	fs.BoolVar(&parsed.unsafeDirectWrites, "unsafe-direct-writes", false, "enable direct firewall writes without approval (requires UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK)")
 	fs.BoolVar(&parsed.unsafeDirectUnscoped, "unsafe-direct-unscoped", false, "allow direct writes without site/zone scope limits (requires --unsafe-direct-writes)")
 	if err := fs.Parse(args); err != nil {
@@ -110,6 +118,9 @@ func parseCLI(args []string) (cliFlags, string, error) {
 	}
 	if fs.NArg() > 0 {
 		return cliFlags{}, "", runtime.NewConfigError(unifi.CodeMCPConfig, "cli", "unexpected argument")
+	}
+	if parsed.check && parsed.showVersion {
+		return cliFlags{}, "", runtime.NewConfigError(unifi.CodeMCPConfig, "--check", "cannot be combined with --version")
 	}
 	return parsed, "", nil
 }
@@ -232,6 +243,9 @@ func loadDirectConfig(flags cliFlags, env runtime.Env, isolated, allowUnauth boo
 		mode:            modeDirect,
 		unscoped:        flags.unsafeDirectUnscoped,
 		scopeLoaded:     scope != nil,
+		scope:           scope,
+		baseURL:         strings.TrimSpace(baseURL),
+		certPEM:         certPEM,
 		transport:       transport,
 		host:            host,
 		port:            port,
@@ -261,20 +275,14 @@ func loadReadOnlyConfig(env runtime.Env, isolated, allowUnauth bool, host string
 	if err := validateUnauthBind(transport, host, allowUnauth); err != nil {
 		return loadedConfig{}, err
 	}
-	certPEM, timeoutSec, err := loadControllerTransportSettings(env)
-	if err != nil {
-		return loadedConfig{}, err
-	}
-	readKey, err := runtime.ReadSecret(env, "UNIFI_NETWORK_API_KEY", unifi.CodeMCPConfig, false)
-	if err != nil {
-		return loadedConfig{}, err
-	}
-	readClient, err := buildUnifiClient(runtime.EnvGet(env, "UNIFI_NETWORK_URL"), readKey, certPEM, timeoutSec, "UNIFI_NETWORK_API_KEY")
+	readClient, baseURL, certPEM, timeoutSec, err := loadReadClientFromEnv(env)
 	if err != nil {
 		return loadedConfig{}, err
 	}
 	return loadedConfig{
 		mode:            modeReadOnly,
+		baseURL:         baseURL,
+		certPEM:         certPEM,
 		transport:       transport,
 		host:            host,
 		port:            port,
@@ -299,13 +307,16 @@ func loadApprovalIsolatedConfig(env runtime.Env, allowUnauth bool, host string, 
 	if err := validateUnauthBind(transport, host, allowUnauth); err != nil {
 		return loadedConfig{}, err
 	}
-	scope, readClient, brkClient, timeoutSec, err := loadApprovalDependencies(env, scopePath)
+	scope, readClient, brkClient, baseURL, certPEM, timeoutSec, err := loadApprovalDependencies(env, scopePath)
 	if err != nil {
 		return loadedConfig{}, err
 	}
 	return loadedConfig{
 		mode:            modeApprovalIsolated,
 		scopeLoaded:     true,
+		scope:           scope,
+		baseURL:         baseURL,
+		certPEM:         certPEM,
 		transport:       transport,
 		host:            host,
 		port:            port,
@@ -348,13 +359,16 @@ func loadApprovalBearerConfig(env runtime.Env, allowUnauth bool, host string, po
 	if subtle.ConstantTimeCompare(readHash[:], requestHash[:]) == 1 {
 		return loadedConfig{}, runtime.NewConfigError(unifi.CodeMCPConfig, "UNIFI_MCP_REQUEST_TOKEN", "must differ from UNIFI_MCP_READ_TOKEN")
 	}
-	scope, readClient, brkClient, timeoutSec, err := loadApprovalDependencies(env, scopePath)
+	scope, readClient, brkClient, baseURL, certPEM, timeoutSec, err := loadApprovalDependencies(env, scopePath)
 	if err != nil {
 		return loadedConfig{}, err
 	}
 	return loadedConfig{
 		mode:             modeApprovalBearer,
 		scopeLoaded:      true,
+		scope:            scope,
+		baseURL:          baseURL,
+		certPEM:          certPEM,
 		transport:        transport,
 		host:             host,
 		port:             port,
@@ -369,35 +383,44 @@ func loadApprovalBearerConfig(env runtime.Env, allowUnauth bool, host string, po
 	}, nil
 }
 
-func loadApprovalDependencies(env runtime.Env, scopePath string) (*policy.PolicyScope, *unifi.Client, *broker.Client, int, error) {
+func loadApprovalDependencies(env runtime.Env, scopePath string) (*policy.PolicyScope, *unifi.Client, *broker.Client, string, string, int, error) {
 	scope, err := loadScopeFile(scopePath)
 	if err != nil {
-		return nil, nil, nil, 0, err
+		return nil, nil, nil, "", "", 0, err
 	}
-	certPEM, timeoutSec, err := loadControllerTransportSettings(env)
+	readClient, baseURL, certPEM, timeoutSec, err := loadReadClientFromEnv(env)
 	if err != nil {
-		return nil, nil, nil, 0, err
-	}
-	readKey, err := runtime.ReadSecret(env, "UNIFI_NETWORK_API_KEY", unifi.CodeMCPConfig, false)
-	if err != nil {
-		return nil, nil, nil, 0, err
-	}
-	readClient, err := buildUnifiClient(runtime.EnvGet(env, "UNIFI_NETWORK_URL"), readKey, certPEM, timeoutSec, "UNIFI_NETWORK_API_KEY")
-	if err != nil {
-		return nil, nil, nil, 0, err
+		return nil, nil, nil, "", "", 0, err
 	}
 	brokerCfg, err := broker.ConfigFromEnv(env)
 	if err != nil {
 		readClient.CloseIdleConnections()
-		return nil, nil, nil, 0, err
+		return nil, nil, nil, "", "", 0, err
 	}
 	brokerCfg.ComponentVersion = "unifi-mcp/" + runtime.Version(version)
 	brkClient, err := broker.NewClient(brokerCfg)
 	if err != nil {
 		readClient.CloseIdleConnections()
-		return nil, nil, nil, 0, err
+		return nil, nil, nil, "", "", 0, err
 	}
-	return scope, readClient, brkClient, timeoutSec, nil
+	return scope, readClient, brkClient, baseURL, certPEM, timeoutSec, nil
+}
+
+func loadReadClientFromEnv(env runtime.Env) (*unifi.Client, string, string, int, error) {
+	certPEM, timeoutSec, err := loadControllerTransportSettings(env)
+	if err != nil {
+		return nil, "", "", 0, err
+	}
+	readKey, err := runtime.ReadSecret(env, "UNIFI_NETWORK_API_KEY", unifi.CodeMCPConfig, false)
+	if err != nil {
+		return nil, "", "", 0, err
+	}
+	baseURL := runtime.EnvGet(env, "UNIFI_NETWORK_URL")
+	readClient, err := buildUnifiClient(baseURL, readKey, certPEM, timeoutSec, "UNIFI_NETWORK_API_KEY")
+	if err != nil {
+		return nil, "", "", 0, err
+	}
+	return readClient, strings.TrimSpace(baseURL), certPEM, timeoutSec, nil
 }
 
 func loadControllerTransportSettings(env runtime.Env) (string, int, error) {
