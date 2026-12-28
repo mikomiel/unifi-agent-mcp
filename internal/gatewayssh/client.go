@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -27,7 +26,6 @@ var errOutputOverflow = errors.New("gateway ssh output overflow")
 // Inspector runs fixed read-only diagnostic command groups on the gateway OS.
 type Inspector interface {
 	Inspect(ctx context.Context, group string) (map[string]any, error)
-	Probe(ctx context.Context) error
 }
 
 // Runner executes a single hardened SSH invocation with bounded output capture.
@@ -119,12 +117,6 @@ func (c *Client) Inspect(ctx context.Context, group string) (map[string]any, err
 	}, nil
 }
 
-// Probe runs the fixed uptime command group to verify connectivity and pinned host keys.
-func (c *Client) Probe(ctx context.Context) error {
-	_, err := c.Inspect(ctx, "uptime")
-	return err
-}
-
 func buildSSHArgv(cfg Config, command string) []string {
 	sshBinary := cfg.SSHBinary
 	if sshBinary == "" {
@@ -138,9 +130,10 @@ func buildSSHArgv(cfg Config, command string) []string {
 	if port == 0 {
 		port = DefaultPort
 	}
+	nullDev := nullDevicePath()
 	return []string{
 		sshBinary,
-		"-F", "/dev/null",
+		"-F", nullDev,
 		"-T",
 		"-i", cfg.KeyFile,
 		"-p", strconv.Itoa(port),
@@ -150,7 +143,7 @@ func buildSSHArgv(cfg Config, command string) []string {
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "UpdateHostKeys=no",
 		"-o", "UserKnownHostsFile=" + cfg.KnownHostsFile,
-		"-o", "GlobalKnownHostsFile=/dev/null",
+		"-o", "GlobalKnownHostsFile=" + nullDev,
 		"-o", "CheckHostIP=no",
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
@@ -194,15 +187,9 @@ func (execRunner) Run(ctx context.Context, argv []string) (string, string, error
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	cmd.Env = sshSubprocessEnv()
 	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
+	configureExecCmd(cmd)
 	cmd.WaitDelay = subprocessWaitDelay
 
 	budget := &outputBudget{

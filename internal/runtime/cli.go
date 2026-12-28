@@ -1,10 +1,7 @@
 package runtime
 
 import (
-	"bytes"
 	json "encoding/json/v2"
-	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"runtime/debug"
@@ -21,43 +18,6 @@ func Version(override string) string {
 		return "dev"
 	}
 	return strings.TrimPrefix(info.Main.Version, "v")
-}
-
-// RunBasicCLI handles --help, -h, --version, unknown flags, and unexpected positional
-// arguments with zero configuration. It returns handled=false when execution should continue.
-func RunBasicCLI(name, description, versionOverride, configCode string, args []string, stdout, stderr io.Writer) (bool, int) {
-	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	var out bytes.Buffer
-	flags.SetOutput(&out)
-	flags.Usage = func() {
-		fmt.Fprintf(&out, "Usage: %s [--version] [--help]\n\n", name)
-		fmt.Fprintln(&out, description)
-		fmt.Fprintln(&out, "Configuration comes from the environment. See https://github.com/mikomiel/unifi-agent-mcp#readme")
-		fmt.Fprintln(&out, "\nOptions:")
-		flags.PrintDefaults()
-	}
-	showVersion := flags.Bool("version", false, "print the version and exit")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			if _, werr := io.WriteString(stdout, out.String()); werr != nil {
-				return true, 1
-			}
-			return true, 0
-		}
-		_, _ = io.WriteString(stderr, out.String())
-		return true, 2
-	}
-	if flags.NArg() > 0 {
-		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", configCode, flags.Arg(0))
-		return true, 2
-	}
-	if *showVersion {
-		if _, err := fmt.Fprintln(stdout, name, Version(versionOverride)); err != nil {
-			return true, 1
-		}
-		return true, 0
-	}
-	return false, 0
 }
 
 // WriteJSONLine writes v as a single deterministic JSON line to w.

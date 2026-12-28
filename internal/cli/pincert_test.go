@@ -284,3 +284,27 @@ func TestRunPinCertPromptAndRefusals(t *testing.T) {
 		}
 	})
 }
+
+func TestIsTTYFileRejectsDevNullAndRegularFile(t *testing.T) {
+	if cli.IsTTYFile(nil) {
+		t.Fatal("nil file must not be treated as a TTY")
+	}
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	t.Cleanup(func() { _ = devNull.Close() })
+	if cli.IsTTYFile(devNull) {
+		t.Fatalf("%s must not be treated as a TTY", os.DevNull)
+	}
+
+	regFile, err := os.CreateTemp(t.TempDir(), "not-a-tty-*")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	t.Cleanup(func() { _ = regFile.Close() })
+	if cli.IsTTYFile(regFile) {
+		t.Fatal("regular file must not be treated as a TTY")
+	}
+}

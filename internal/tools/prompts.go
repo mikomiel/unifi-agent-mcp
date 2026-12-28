@@ -352,7 +352,7 @@ func registerPrompts(server *mcp.Server, mode promptMode) {
 		text := fmt.Sprintf(
 			"Audit UniFi Wi-Fi and physical device health:\n"+
 				"1. Call unifi_device_health(%s), unifi_wifi_and_dns(%s), unifi_active_clients(), and unifi_audit_gateway(%s).\n"+
-				"2. Review degraded copper links (UP below max speed), PoE power draw, CPU/memory/load, and offline devices.\n"+
+				"2. Review degraded copper links (gigabit-or-faster ports UP below 1000 Mbps), PoE power draw, CPU/memory/load, and offline devices.\n"+
 				"3. Summarize client distribution per AP and review SSID security_protocol, client_isolation, and broadcasting_frequencies.\n"+
 				"4. State explicitly if partial, truncated, or unavailable_relations limit the report.",
 			arg, arg, arg,
