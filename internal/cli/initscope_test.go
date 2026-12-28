@@ -228,4 +228,204 @@ func TestRunInitScope(t *testing.T) {
 			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
 	})
+
+	t.Run("refuses existing out-scope before discovery or writing broker policy", func(t *testing.T) {
+		dir := t.TempDir()
+		scopePath := filepath.Join(dir, "scope.json")
+		brokerPath := filepath.Join(dir, "unifi-policy.json")
+		sentinel := []byte("{\"protected_policy_ids\":[\"keep-me\"]}\n")
+		if err := os.WriteFile(scopePath, sentinel, 0o600); err != nil {
+			t.Fatalf("seed scope: %v", err)
+		}
+		called := false
+		var stdout, stderr bytes.Buffer
+		code := cli.RunInitScope(t.Context(), cli.InitScopeOptions{
+			Args: []string{
+				"--out-scope", scopePath,
+				"--out-broker-policy", brokerPath,
+			},
+			LoadClient: func() (cli.ControllerAPI, func(), error) {
+				return &fakeController{
+					getAllFn: func(_ context.Context, _ string, _ url.Values) (unifi.PageResult, error) {
+						called = true
+						return unifi.PageResult{}, nil
+					},
+				}, nil, nil
+			},
+			Stdout: &stdout,
+			Stderr: &stderr,
+		})
+		if code != 1 || !strings.Contains(stderr.String(), "refusing to overwrite existing file") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		if called {
+			t.Fatalf("expected controller discovery to be skipped when output already exists")
+		}
+		got, err := os.ReadFile(scopePath)
+		if err != nil || !bytes.Equal(got, sentinel) {
+			t.Fatalf("existing scope was altered: got=%q err=%v", got, err)
+		}
+		if _, err := os.Lstat(brokerPath); !os.IsNotExist(err) {
+			t.Fatalf("broker policy should not have been created: err=%v", err)
+		}
+	})
+
+	t.Run("refuses existing out-broker-policy without creating out-scope", func(t *testing.T) {
+		dir := t.TempDir()
+		scopePath := filepath.Join(dir, "scope.json")
+		brokerPath := filepath.Join(dir, "unifi-policy.json")
+		sentinel := []byte("{\"executor\":\"CN=keep-me\"}\n")
+		if err := os.WriteFile(brokerPath, sentinel, 0o600); err != nil {
+			t.Fatalf("seed broker policy: %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := cli.RunInitScope(t.Context(), cli.InitScopeOptions{
+			Args: []string{
+				"--out-scope", scopePath,
+				"--out-broker-policy", brokerPath,
+			},
+			LoadClient: func() (cli.ControllerAPI, func(), error) { return initScopeController(), nil, nil },
+			Stdout:     &stdout,
+			Stderr:     &stderr,
+		})
+		if code != 1 || !strings.Contains(stderr.String(), "refusing to overwrite existing file") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		got, err := os.ReadFile(brokerPath)
+		if err != nil || !bytes.Equal(got, sentinel) {
+			t.Fatalf("existing broker policy was altered: got=%q err=%v", got, err)
+		}
+		if _, err := os.Lstat(scopePath); !os.IsNotExist(err) {
+			t.Fatalf("scope file should not have been created: err=%v", err)
+		}
+	})
+
+	t.Run("refuses existing out-broker-policy in stdout mode without emitting scope", func(t *testing.T) {
+		brokerPath := filepath.Join(t.TempDir(), "unifi-policy.json")
+		sentinel := []byte("{\"executor\":\"CN=keep-me\"}\n")
+		if err := os.WriteFile(brokerPath, sentinel, 0o600); err != nil {
+			t.Fatalf("seed broker policy: %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := cli.RunInitScope(t.Context(), cli.InitScopeOptions{
+			Args:       []string{"--out-broker-policy", brokerPath},
+			LoadClient: func() (cli.ControllerAPI, func(), error) { return initScopeController(), nil, nil },
+			Stdout:     &stdout,
+			Stderr:     &stderr,
+		})
+		if code != 1 || !strings.Contains(stderr.String(), "refusing to overwrite existing file") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout when broker policy preflight fails, got %q", stdout.String())
+		}
+		got, err := os.ReadFile(brokerPath)
+		if err != nil || !bytes.Equal(got, sentinel) {
+			t.Fatalf("existing broker policy was altered: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("refuses dangling symlink at out-scope", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "missing-target.json")
+		link := filepath.Join(dir, "scope.json")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := cli.RunInitScope(t.Context(), cli.InitScopeOptions{
+			Args:       []string{"--out-scope", link},
+			LoadClient: func() (cli.ControllerAPI, func(), error) { return initScopeController(), nil, nil },
+			Stdout:     &stdout,
+			Stderr:     &stderr,
+		})
+		if code != 1 || !strings.Contains(stderr.String(), "refusing to overwrite existing file") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		fi, err := os.Lstat(link)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("expected dangling symlink to remain intact: fi=%v err=%v", fi, err)
+		}
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Fatalf("symlink target should not have been created: err=%v", err)
+		}
+	})
+
+	t.Run("rejects colliding out-scope and out-broker-policy paths", func(t *testing.T) {
+		dir := t.TempDir()
+		pathA := filepath.Join(dir, "same.json")
+		pathB := dir + string(os.PathSeparator) + "." + string(os.PathSeparator) + "same.json"
+		var stdout, stderr bytes.Buffer
+		code := cli.RunInitScope(t.Context(), cli.InitScopeOptions{
+			Args: []string{
+				"--out-scope", pathA,
+				"--out-broker-policy", pathB,
+			},
+			LoadClient: func() (cli.ControllerAPI, func(), error) { return initScopeController(), nil, nil },
+			Stdout:     &stdout,
+			Stderr:     &stderr,
+		})
+		if code != 2 || !strings.Contains(stderr.String(), "different paths") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+	})
+
+	t.Run("refuses missing broker policy parent directory without creating out-scope", func(t *testing.T) {
+		dir := t.TempDir()
+		scopePath := filepath.Join(dir, "scope.json")
+		brokerPath := filepath.Join(dir, "missing-dir", "unifi-policy.json")
+		var stdout, stderr bytes.Buffer
+		code := cli.RunInitScope(t.Context(), cli.InitScopeOptions{
+			Args: []string{
+				"--out-scope", scopePath,
+				"--out-broker-policy", brokerPath,
+			},
+			LoadClient: func() (cli.ControllerAPI, func(), error) { return initScopeController(), nil, nil },
+			Stdout:     &stdout,
+			Stderr:     &stderr,
+		})
+		if code != 1 || !strings.Contains(stderr.String(), "output directory does not exist") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		if _, err := os.Lstat(scopePath); !os.IsNotExist(err) {
+			t.Fatalf("scope file should not have been created: err=%v", err)
+		}
+	})
+
+	t.Run("out-broker-policy without targets notes empty targets requirement", func(t *testing.T) {
+		brokerPath := filepath.Join(t.TempDir(), "unifi-policy.json")
+		var stdout, stderr bytes.Buffer
+		code := cli.RunInitScope(t.Context(), cli.InitScopeOptions{
+			Args:       []string{"--out-broker-policy", brokerPath},
+			LoadClient: func() (cli.ControllerAPI, func(), error) { return initScopeController(), nil, nil },
+			Stdout:     &stdout,
+			Stderr:     &stderr,
+		})
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "add at least one target or traffic_list_sites entry") {
+			t.Fatalf("missing empty-targets broker policy note: %q", stderr.String())
+		}
+	})
+}
+
+func TestWriteFileExclusive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "exclusive.json")
+	first := []byte("first\n")
+	if err := cli.WriteFileExclusive(path, first, 0o644); err != nil {
+		t.Fatalf("first WriteFileExclusive failed: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, first) {
+		t.Fatalf("unexpected file contents: got=%q err=%v", got, err)
+	}
+	err = cli.WriteFileExclusive(path, []byte("second\n"), 0o644)
+	if err == nil || !strings.Contains(err.Error(), "refusing to overwrite existing file") {
+		t.Fatalf("expected overwrite refusal, got %v", err)
+	}
+	got, err = os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, first) {
+		t.Fatalf("file was modified on refused overwrite: got=%q err=%v", got, err)
+	}
 }

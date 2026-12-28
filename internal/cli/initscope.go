@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -99,6 +101,10 @@ func RunInitScope(ctx context.Context, opts InitScopeOptions) int {
 		_, _ = fmt.Fprintf(opts.Stderr, "init-scope: %s\n", err.Error())
 		return 2
 	}
+	if err := validateInitScopeOutputFlags(flags); err != nil {
+		_, _ = fmt.Fprintf(opts.Stderr, "init-scope: %s\n", err.Error())
+		return 2
+	}
 
 	api, cleanup, err := opts.LoadClient()
 	if err != nil {
@@ -107,6 +113,11 @@ func RunInitScope(ctx context.Context, opts InitScopeOptions) int {
 	}
 	if cleanup != nil {
 		defer cleanup()
+	}
+
+	if err := preflightExclusiveOutputs(flags.outScope, flags.outBrokerPolicy); err != nil {
+		_, _ = fmt.Fprintf(opts.Stderr, "init-scope: %s\n", err.Error())
+		return 1
 	}
 
 	sites, truncated, err := discoverSitesAndZones(ctx, api)
@@ -120,10 +131,6 @@ func RunInitScope(ctx context.Context, opts InitScopeOptions) int {
 			_, _ = fmt.Fprintf(opts.Stderr, "init-scope: %s\n", err.Error())
 			return 1
 		}
-	}
-
-	if err := writeSiteZoneTable(opts.Stderr, sites, truncated); err != nil {
-		return 1
 	}
 
 	targets := make([]policy.RuleTarget, 0, 1)
@@ -143,8 +150,27 @@ func RunInitScope(ctx context.Context, opts InitScopeOptions) int {
 		return 1
 	}
 
+	var policyJSON []byte
+	if flags.outBrokerPolicy != "" {
+		policyDoc := buildBrokerPolicyTemplate(sites, targets)
+		policyJSON, err = marshalPrettyJSON(policyDoc)
+		if err != nil {
+			_, _ = fmt.Fprintln(opts.Stderr, "init-scope: failed to encode broker policy template")
+			return 1
+		}
+	}
+
+	if err := preflightExclusiveOutputs(flags.outScope, flags.outBrokerPolicy); err != nil {
+		_, _ = fmt.Fprintf(opts.Stderr, "init-scope: %s\n", err.Error())
+		return 1
+	}
+
+	if err := writeSiteZoneTable(opts.Stderr, sites, truncated); err != nil {
+		return 1
+	}
+
 	if flags.outScope != "" {
-		if err := WriteFileAtomic(flags.outScope, scopeJSON, 0o644); err != nil {
+		if err := WriteFileExclusive(flags.outScope, scopeJSON, 0o644); err != nil {
 			_, _ = fmt.Fprintf(opts.Stderr, "init-scope: %s\n", err.Error())
 			return 1
 		}
@@ -162,20 +188,18 @@ func RunInitScope(ctx context.Context, opts InitScopeOptions) int {
 	}
 
 	if flags.outBrokerPolicy != "" {
-		policyDoc := buildBrokerPolicyTemplate(sites, targets)
-		policyJSON, err := marshalPrettyJSON(policyDoc)
-		if err != nil {
-			_, _ = fmt.Fprintln(opts.Stderr, "init-scope: failed to encode broker policy template")
-			return 1
-		}
-		if err := WriteFileAtomic(flags.outBrokerPolicy, policyJSON, 0o644); err != nil {
+		if err := WriteFileExclusive(flags.outBrokerPolicy, policyJSON, 0o644); err != nil {
 			_, _ = fmt.Fprintf(opts.Stderr, "init-scope: %s\n", err.Error())
 			return 1
 		}
 		if _, err := fmt.Fprintf(opts.Stderr, "wrote broker policy template to %s\n", SanitizeText(flags.outBrokerPolicy, maxSanitizedLen)); err != nil {
 			return 1
 		}
-		_, _ = fmt.Fprintf(opts.Stderr, "NOTE: Replace placeholder requesters, executor, and executor_sources in %s before loading into privilege-broker.\n", SanitizeText(flags.outBrokerPolicy, maxSanitizedLen))
+		if !hasTarget {
+			_, _ = fmt.Fprintf(opts.Stderr, "NOTE: Replace placeholder requesters, executor, and executor_sources and add at least one target or traffic_list_sites entry in %s before loading into privilege-broker.\n", SanitizeText(flags.outBrokerPolicy, maxSanitizedLen))
+		} else {
+			_, _ = fmt.Fprintf(opts.Stderr, "NOTE: Replace placeholder requesters, executor, and executor_sources in %s before loading into privilege-broker.\n", SanitizeText(flags.outBrokerPolicy, maxSanitizedLen))
+		}
 	}
 
 	return 0
@@ -193,8 +217,8 @@ func parseInitScopeFlags(args []string) (initScopeFlags, string, bool, error) {
 		fs.PrintDefaults()
 	}
 	var parsed initScopeFlags
-	fs.StringVar(&parsed.outScope, "out-scope", "", "write starter scope.json to this path (defaults to stdout)")
-	fs.StringVar(&parsed.outBrokerPolicy, "out-broker-policy", "", "write mirrored privilege-broker unifi-policy.json template to this path")
+	fs.StringVar(&parsed.outScope, "out-scope", "", "write starter scope.json to this new path without overwriting existing files (defaults to stdout)")
+	fs.StringVar(&parsed.outBrokerPolicy, "out-broker-policy", "", "write mirrored privilege-broker unifi-policy.json template to this new path without overwriting existing files")
 	fs.StringVar(&parsed.siteID, "site-id", "", "optional initial target site UUID (requires --source-zone and --destination-zone)")
 	fs.StringVar(&parsed.sourceZone, "source-zone", "", "optional initial target source zone UUID")
 	fs.StringVar(&parsed.destinationZone, "destination-zone", "", "optional initial target destination zone UUID")
@@ -245,6 +269,46 @@ func validateInitialTargetFlags(flags initScopeFlags) (policy.RuleTarget, bool, 
 		SourceZone:      srcZone,
 		DestinationZone: dstZone,
 	}, true, nil
+}
+
+func validateInitScopeOutputFlags(flags initScopeFlags) error {
+	if flags.outScope == "" || flags.outBrokerPolicy == "" {
+		return nil
+	}
+	if canonicalOutputPath(flags.outScope) == canonicalOutputPath(flags.outBrokerPolicy) {
+		return errors.New("--out-scope and --out-broker-policy must point to different paths")
+	}
+	return nil
+}
+
+func canonicalOutputPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = filepath.Clean(p)
+	}
+	if resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		return filepath.Join(resolvedDir, filepath.Base(abs))
+	}
+	return abs
+}
+
+func preflightExclusiveOutputs(paths ...string) error {
+	for _, p := range paths {
+		clean := strings.TrimSpace(p)
+		if clean == "" {
+			continue
+		}
+		if _, err := os.Lstat(clean); err == nil {
+			return fmt.Errorf("refusing to overwrite existing file %s; remove or back it up first", SanitizeText(clean, maxSanitizedLen))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("cannot inspect output path %s", SanitizeText(clean, maxSanitizedLen))
+		}
+		info, err := os.Stat(filepath.Dir(clean))
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("output directory does not exist for %s", SanitizeText(clean, maxSanitizedLen))
+		}
+	}
+	return nil
 }
 
 func discoverSitesAndZones(ctx context.Context, api ControllerAPI) ([]discoveredSite, bool, error) {

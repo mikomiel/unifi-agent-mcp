@@ -243,6 +243,44 @@ func WriteFileAtomic(targetPath string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
+// WriteFileExclusive creates a new file atomically without overwriting an existing file or symlink.
+func WriteFileExclusive(targetPath string, data []byte, mode os.FileMode) error {
+	clean := strings.TrimSpace(targetPath)
+	if clean == "" {
+		return errors.New("output path is empty")
+	}
+	f, err := os.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("refusing to overwrite existing file %s; remove or back it up first", SanitizeText(clean, maxSanitizedLen))
+		}
+		return errors.New("failed to create output file")
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(clean)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return errors.New("failed to write output file")
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return errors.New("failed to set output file permissions")
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return errors.New("failed to sync output file")
+	}
+	if err := f.Close(); err != nil {
+		return errors.New("failed to close output file")
+	}
+	committed = true
+	return nil
+}
+
 func parsePinCertFlags(args []string) (pinCertFlags, string, bool, error) {
 	fs := flag.NewFlagSet("unifi-agent-mcp pin-cert", flag.ContinueOnError)
 	var out bytes.Buffer
