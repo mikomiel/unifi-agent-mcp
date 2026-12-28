@@ -1,3 +1,5 @@
+//go:build !windows
+
 package gatewayssh
 
 import (
@@ -456,6 +458,30 @@ func TestCommandGroupsOrderAndClone(t *testing.T) {
 	if CommandGroups()[0] != "device_info" {
 		t.Fatal("CommandGroups() did not return a clone")
 	}
+
+	routes, ok := lookupCommands("routes")
+	if !ok {
+		t.Fatal("routes command group missing")
+	}
+	wantRoutes := []string{
+		"ip route show",
+		"ip -6 route show 2>/dev/null || true",
+		"ip rule show",
+	}
+	if !slices.Equal(routes, wantRoutes) {
+		t.Fatalf("routes commands = %q, want %q", routes, wantRoutes)
+	}
+
+	keyProcs, ok := lookupCommands("key_processes")
+	if !ok {
+		t.Fatal("key_processes command group missing")
+	}
+	wantKeyProcs := []string{
+		"ps -eo pid,comm,args --no-headers | awk '/dnsmasq|miniupnpd|mongod|ubios-udapi-server/ && !/awk/ {print; if (++n>=40) exit}'",
+	}
+	if !slices.Equal(keyProcs, wantKeyProcs) {
+		t.Fatalf("key_processes commands = %q, want %q", keyProcs, wantKeyProcs)
+	}
 }
 
 func TestHardenedSSHArgvPinned(t *testing.T) {
@@ -502,7 +528,7 @@ func TestHardenedSSHArgvPinned(t *testing.T) {
 	}
 }
 
-func TestInspectEnvelopeMultiCommandAndProbe(t *testing.T) {
+func TestInspectEnvelopeAndMultiCommand(t *testing.T) {
 	fixedTime := time.Date(2026, 6, 1, 10, 20, 30, 0, time.UTC)
 	cfg := Config{
 		Host:           "gateway.example.test",
@@ -571,24 +597,15 @@ func TestInspectEnvelopeMultiCommandAndProbe(t *testing.T) {
 		}
 	})
 
-	t.Run("probe pass and fail", func(t *testing.T) {
-		okRunner := &recordedRunner{
-			replies: []runnerReply{
-				{stdout: "up 10 days\n"},
-				{stdout: "0.10 0.08 0.05 1/100 42\n"},
-			},
-		}
-		if err := NewClientWithRunner(cfg, okRunner, nil).Probe(t.Context()); err != nil {
-			t.Fatalf("Probe unexpected error: %v", err)
-		}
+	t.Run("command failure does not leak stderr or key path", func(t *testing.T) {
 		failRunner := &recordedRunner{
 			replies: []runnerReply{
 				{stderr: "/run/example/key: secret-failure-marker", err: errors.New("exit status 255")},
 			},
 		}
-		err := NewClientWithRunner(cfg, failRunner, nil).Probe(t.Context())
+		_, err := NewClientWithRunner(cfg, failRunner, nil).Inspect(t.Context(), "uptime")
 		if unifi.CodeOf(err) != unifi.CodeUpstreamUnavailable {
-			t.Fatalf("Probe err = %v, want %s", err, unifi.CodeUpstreamUnavailable)
+			t.Fatalf("Inspect err = %v, want %s", err, unifi.CodeUpstreamUnavailable)
 		}
 		if strings.Contains(err.Error(), "secret-failure-marker") || strings.Contains(err.Error(), "/run/example/key") {
 			t.Fatalf("error leaked failure detail: %v", err)

@@ -37,10 +37,6 @@ func (s *stubGatewaySSH) Inspect(_ context.Context, group string) (map[string]an
 	}, nil
 }
 
-func (s *stubGatewaySSH) Probe(_ context.Context) error {
-	return s.failErr
-}
-
 func TestGatewaySSHToolNamesMatchCommandGroups(t *testing.T) {
 	names := tools.GatewaySSHToolNames()
 	groups := gatewayssh.CommandGroups()

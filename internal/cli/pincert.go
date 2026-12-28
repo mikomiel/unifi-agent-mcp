@@ -336,11 +336,25 @@ func parsePinURL(rawURL string) (addr, serverName string, err error) {
 }
 
 func stdinIsTTY() bool {
-	fi, err := os.Stdin.Stat()
+	return IsTTYFile(os.Stdin)
+}
+
+// IsTTYFile reports whether f is a character device other than os.DevNull.
+func IsTTYFile(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	fi, err := f.Stat()
 	if err != nil {
 		return false
 	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
+	if (fi.Mode() & os.ModeCharDevice) == 0 {
+		return false
+	}
+	if devNullInfo, err := os.Stat(os.DevNull); err == nil && os.SameFile(fi, devNullInfo) {
+		return false
+	}
+	return true
 }
 
 func confirmYes(r io.Reader) bool {

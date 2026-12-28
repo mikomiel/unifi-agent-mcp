@@ -40,13 +40,14 @@ var commandGroups = map[string][]string{
 	},
 	"routes": {
 		"ip route show",
+		"ip -6 route show 2>/dev/null || true",
 		"ip rule show",
 	},
 	"wireguard_tunnels": {
 		"ip -br addr show type wireguard",
 	},
 	"key_processes": {
-		"ps -eo pid,comm,args --no-headers | grep -E 'dnsmasq|miniupnpd|mongod|ubios-udapi-server' | grep -v grep | head -40",
+		"ps -eo pid,comm,args --no-headers | awk '/dnsmasq|miniupnpd|mongod|ubios-udapi-server/ && !/awk/ {print; if (++n>=40) exit}'",
 	},
 }
 
