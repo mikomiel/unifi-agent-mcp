@@ -72,13 +72,23 @@ unifi-agent-mcp --version
 unifi-firewall-executor --version
 ```
 
-Each [GitHub release](https://github.com/mikomiel/unifi-agent-mcp/releases) publishes four static platform wheels (`linux/amd64` glibc+musl, `linux/arm64` glibc+musl, `darwin/amd64`, `darwin/arm64`) with `SHA256SUMS` and build attestations. Verify the matching platform wheel with `gh attestation verify` before installing offline:
+Each [GitHub release](https://github.com/mikomiel/unifi-agent-mcp/releases) publishes six static platform wheels (`linux/amd64` glibc+musl, `linux/arm64` glibc+musl, `darwin/amd64`, `darwin/arm64`, `windows/amd64` / `win_amd64`, `windows/arm64` / `win_arm64`), standalone archives (`unifi-agent-mcp_<ver>_<os>_<arch>.tar.gz` / `.zip`), `SHA256SUMS` (plus a release-notes SHA-256 checksum table), build attestations, and a multi-arch OCI image at `ghcr.io/mikomiel/unifi-agent-mcp`. Verify downloaded artifacts with `gh attestation verify` before installing offline:
 
 ```sh
-gh release download vX.Y.Z --repo mikomiel/unifi-agent-mcp --pattern '*.whl' --pattern SHA256SUMS
+gh release download vX.Y.Z --repo mikomiel/unifi-agent-mcp --pattern '*.whl' --pattern 'unifi-agent-mcp_*' --pattern SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify unifi_agent_mcp-X.Y.Z-*.whl --repo mikomiel/unifi-agent-mcp
 ```
+
+For container deployments (`docker compose` or Podman Quadlet), adapt the templates under `docs/examples/`:
+
+- [docker-compose.readonly.yml](examples/docker-compose.readonly.yml) — Mode 1 Compose stack
+- [docker-compose.mode2.yml](examples/docker-compose.mode2.yml) — split-privilege Mode 2 Compose stack
+- [unifi-readonly-mcp.container](examples/unifi-readonly-mcp.container) — Mode 1 Podman Quadlet
+- [unifi-firewall-mcp.container](examples/unifi-firewall-mcp.container) — Mode 2 requester Podman Quadlet
+- [unifi-firewall-executor.container](examples/unifi-firewall-executor.container) — Mode 2 executor Podman Quadlet
+
+Official MCP Registry (`server.json`), `.mcpb` bundles, and Homebrew formulas are planned follow-ups (not shipped in `v1.2.0`).
 
 Both binaries are static (`CGO_ENABLED=0`) and run without a Python runtime. Typical Linux `amd64` memory footprint is ~10–13 MiB RSS per process (see [architecture.md](architecture.md#measured-footprint--performance-linux-amd64-pr-80)).
 
@@ -89,7 +99,7 @@ On the UniFi controller:
 1. Export a controller backup and verify independent local console access.
 2. Create a read-only **Viewer** account and API key for inspection (`viewer.key`).
 3. Create a dedicated **Network Site Admin** local account and API key for writes (`write.key`). Keep VLANs, Networks, and Zones protected by keeping the write key isolated to `unifi-firewall-executor`.
-4. Save the verified controller leaf certificate PEM as `/etc/unifi-agent-mcp/controller-cert.pem` (`root:root 0644`). It must contain exactly one unexpired `CERTIFICATE` block.
+4. Save the verified controller leaf certificate PEM as `/etc/unifi-agent-mcp/controller-cert.pem` (`root:root 0644`, e.g., via `sudo unifi-agent-mcp pin-cert --url https://controller.example.test --out /etc/unifi-agent-mcp/controller-cert.pem`). It must contain exactly one unexpired `CERTIFICATE` block.
 
 With `systemd >= 250`, keep raw secret files owned `root:root 0600` and project them into each unit with `LoadCredential=` (`%d/unifi-api-key` and `%d/unifi-write-key`):
 
@@ -102,7 +112,7 @@ If running outside `systemd >= 250` (for example with `EnvironmentFile=` alone o
 
 ## Step 3: Define `scope.json` and Mirror Policy on the Broker
 
-Start from [`docs/examples/scope.json`](examples/scope.json) and write `/etc/unifi-agent-mcp/scope.json` (`root:root 0644`, non-secret policy readable by both services):
+Start from [`docs/examples/scope.json`](examples/scope.json) (or scaffold both files from live UUIDs with `unifi-agent-mcp init-scope`) and write `/etc/unifi-agent-mcp/scope.json` (`root:root 0644`, non-secret policy readable by both services):
 
 - Set `targets` to only the intended data zone pairs (`site_id`, `source_zone`, `destination_zone`). Keep gateway management pairs out of `targets`.
 - Add sensitive rules (such as remote administration VPN rules) to `protected_policy_ids`.
@@ -197,11 +207,29 @@ Sample alerts (adapt job/unit labels to your collector; `journald` equivalents u
 
 ## Step 7: Smoke-Test and Canary Verification
 
-1. Connect an MCP client using [`docs/examples/mcp-client.json`](examples/mcp-client.json) and call `unifi_config_map` and `unifi_firewall_policies`. Replace `203.0.113.10` with the MCP server host IP (and ensure the client host IP is admitted in `admitted_clients_v4`); for local `unifi-readonly` `stdio` inspection, supply a Viewer API key readable by the client user (or `UNIFI_NETWORK_API_KEY_FILE` pointing to a client-readable file, never a `root:root 0600` server secret).
-2. Confirm refusals first (no broker submission or controller write):
+1. Run preflight validation before sending changes using each service's own environment and credentials (not a bare operator shell). For `EnvironmentFile=` setups based on [`unifi-firewall-mcp.env.example`](examples/unifi-firewall-mcp.env.example) and [`unifi-firewall-executor.env.example`](examples/unifi-firewall-executor.env.example):
+
+   ```sh
+   sudo systemd-run --wait --pipe --collect -p User=unifi-firewall-mcp \
+     -p EnvironmentFile=/etc/unifi-agent-mcp/mcp.env \
+     /usr/local/bin/unifi-agent-mcp --check
+   sudo systemd-run --wait --pipe --collect -p User=unifi-firewall-mcp \
+     -p EnvironmentFile=/etc/unifi-agent-mcp/mcp.env \
+     /usr/local/bin/unifi-agent-mcp doctor --json
+   sudo systemd-run --wait --pipe --collect -p User=unifi-firewall-executor \
+     -p EnvironmentFile=/etc/unifi-agent-mcp/executor.env \
+     /usr/local/bin/unifi-firewall-executor --check
+   sudo systemd-run --wait --pipe --collect -p User=unifi-firewall-executor \
+     -p EnvironmentFile=/etc/unifi-agent-mcp/executor.env \
+     /usr/local/bin/unifi-firewall-executor doctor --json
+   ```
+
+   For units using inline `Environment=` and `LoadCredential=` (as in the `.service` templates above), pass the same `-p Environment=...` and `-p LoadCredential=...` properties (or add `ExecStartPre=/usr/local/bin/unifi-agent-mcp --check` / `ExecStartPre=/usr/local/bin/unifi-firewall-executor --check` in the unit). For container deployments, run the check inside the configured container (for example `docker compose run --rm unifi-readonly-mcp --check`).
+2. Connect an MCP client using [`docs/examples/mcp-client.json`](examples/mcp-client.json) and call `unifi_config_map` and `unifi_firewall_policies`. Replace `203.0.113.10` with the MCP server host IP (and ensure the client host IP is admitted in `admitted_clients_v4`); for local `unifi-readonly` `stdio` inspection, supply a Viewer API key readable by the client user (or `UNIFI_NETWORK_API_KEY_FILE` pointing to a client-readable file, never a `root:root 0600` server secret).
+3. Confirm refusals first (no broker submission or controller write):
    - Try updating a `SYSTEM_DEFINED` or `protected_policy_ids` policy (`UNIFI_TARGET_REFUSED`).
-3. Propose creating a **disabled** test rule inside an admitted `targets` pair (`unifi_firewall_create_request`), approve via the returned passkey `approval_url`, and confirm `unifi_firewall_request_status` reaches `succeeded` / `UNIFI_VERIFIED`.
-4. Delete the temporary test rule via `unifi_firewall_delete_request` + passkey approval and confirm the baseline policy count matches.
+4. Propose creating a **disabled** test rule inside an admitted `targets` pair (`unifi_firewall_create_request`), approve via the returned passkey `approval_url`, and confirm `unifi_firewall_request_status` reaches `succeeded` / `UNIFI_VERIFIED`.
+5. Delete the temporary test rule via `unifi_firewall_delete_request` + passkey approval and confirm the baseline policy count matches.
 
 ### Paired `privilege-broker` Version for `policy_batch`
 
