@@ -29,6 +29,9 @@ ordinary = [
   "internal/tools/gateway_ssh_test.go",
   "internal/tools/prompts.go",
   "internal/tools/prompts_test.go",
-  "tests/**",
+  "tests/contract/**",
+  "tests/test_compose_examples.py",
+  "tests/test_examples.py",
+  "tests/test_quadlet_examples.py",
 ]
 dependency_update_exemption = false
