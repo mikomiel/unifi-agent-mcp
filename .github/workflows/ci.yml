@@ -94,7 +94,7 @@ jobs:
 
   # The scan of the tree, the whole history and the commit messages.
   shared-scan:
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
     with:
       check-identifiers: true
       # Skips checksum lines of go.sum files in the scan of old file versions. They look like keys.
