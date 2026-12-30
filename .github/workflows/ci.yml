@@ -21,6 +21,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - id: go-cache
+        name: Restore Go caches
+        if: hashFiles('go.mod') != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: ${{ runner.os }}-go-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -67,6 +77,15 @@ jobs:
           python3 tests/contract/runner.py \
             --server-cmd "$RUNNER_TEMP/unifi-agent-mcp" \
             --executor-cmd "$RUNNER_TEMP/unifi-firewall-executor"
+      - name: Save Go caches
+        if: hashFiles('go.mod') != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
       - name: Check the contract kit, examples, and scripts
         run: |
           python -m pip install --disable-pip-version-check pytest==9.2.0 ruff==0.17.4
@@ -85,12 +104,31 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - id: go-cache
+        name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          # Windows GOCACHE defaults to %LOCALAPPDATA%\go-build.
+          path: |
+            ~/go/pkg/mod
+            ~/AppData/Local/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: ${{ runner.os }}-go-
       - name: Test the Go binaries
         shell: bash
         env:
           GOTOOLCHAIN: local
           GOFLAGS: -mod=readonly
         run: go test -shuffle=on -timeout 120s ./...
+      - name: Save Go caches
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/AppData/Local/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
 
   # The scan of the tree, the whole history and the commit messages.
   shared-scan:
