@@ -30,6 +30,8 @@ python -m pytest -q --strict-config --strict-markers tests
 
 ## Project boundaries
 
+Before a design change, read `docs/decisions/`. If the task conflicts with an active entry, stop and ask the maintainer.
+
 Use the UniFi Network Integration API. Mode 1 (read-only) is the default. Mode 2 (recommended broker-gated writes) submits typed proposals for user-defined firewall rules and traffic matching lists to the broker, giving the trusted executor sole access to the UniFi write credential. Mode 3 (`--unsafe-direct-writes`, requiring `UNIFI_MCP_UNSAFE_DIRECT_WRITES=I_UNDERSTAND_THE_RISK`) is opt-in and non-default for direct writes without a broker.
 
 Keep credentials and deployment configuration outside the package. Use synthetic fixtures. Scan the full public commit range for private identifiers and secrets, including messages and generated files.
