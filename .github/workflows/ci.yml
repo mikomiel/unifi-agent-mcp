@@ -39,7 +39,7 @@ jobs:
           python - <<'PY'
           import tomllib
           from pathlib import Path
-          policy = tomllib.loads(Path(".github/merge-guard.toml").read_text())
+          policy = tomllib.loads(Path(".github/exactmerge.toml").read_text())
           assert policy["repository"]["name"] == "mikomiel/unifi-agent-mcp"
           assert policy["review"]["carry_unchanged_diff"] is False
           for filename in (
@@ -132,7 +132,7 @@ jobs:
 
   # The scan of the tree, the whole history and the commit messages.
   shared-scan:
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
     with:
       check-identifiers: true
       # Skips checksum lines of go.sum files in the scan of old file versions. They look like keys.

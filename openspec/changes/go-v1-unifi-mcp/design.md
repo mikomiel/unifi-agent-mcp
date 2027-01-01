@@ -181,7 +181,7 @@ Every read-only tool returns `unifi-read.v1`, enforces `MAX_RESPONSE_BYTES` and 
   - Tag-triggered `release.yml` retains top-level `permissions: {}` and the isolated `pypi` job for trusted publishing, builds all four wheels plus raw tarballs/checksums (`SHA256SUMS`), emits GitHub build provenance attestations (`gh attestation verify`), and keeps immutable releases.
   - Switch `release-please-config.json` from Python/`uv.lock` to Go/version manifest updates aligned with `v1.0.0`.
 - **CI hygiene (`ci.yml`):**
-  - `go mod tidy -diff`, `go mod verify`, `gofmt -l .`, `go vet ./...`, `go test -race -shuffle=on -timeout 120s ./...`, cross-build all four target platforms, `tests/contract/runner.py` against both static binaries, `public-content` (shared `merge-guard` reusable scan), `dependency-review`.
+  - `go mod tidy -diff`, `go mod verify`, `gofmt -l .`, `go vet ./...`, `go test -race -shuffle=on -timeout 120s ./...`, cross-build all four target platforms, `tests/contract/runner.py` against both static binaries, `public-content` (shared `exactmerge` reusable scan), `dependency-review`.
   - Ensure CodeQL covers Go once `go.mod` lands — automatically via GitHub CodeQL Default Setup (currently enabled on `mikomiel/unifi-agent-mcp`), or by updating `.github/workflows/codeql.yml` if Advanced Setup is configured.
   - Update `.github/dependabot.yml` to replace any Python/`uv` updates (#32) with grouped weekly `gomod` updates.
 - **Resource and startup budgets:**

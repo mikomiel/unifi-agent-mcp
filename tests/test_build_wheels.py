@@ -36,7 +36,7 @@ def made(
 
 
 def test_the_release_check_reads_the_name_of_every_wheel():
-    # The pattern of merge-guard's release-finalize: project, version, and three tags.
+    # The pattern of ExactMerge's release-finalize: project, version, and three tags.
     pattern = re.compile(r"([^-]+)-([^-]+)(?:-[^-]+)?(?:-[^-]+){3}\.whl")
     for platform in build_wheels.PLATFORMS.values():
         match = pattern.fullmatch(f"unifi_agent_mcp-1.2.3-py3-none-{platform}.whl")
@@ -196,7 +196,7 @@ def test_standalone_archive_layout_modes_and_reproducibility(tmp_path: Path):
 
 
 def test_release_finalize_names_and_sdist_exclusion():
-    # Patterns from merge-guard actions/release-finalize/release_finalize.py.
+    # Patterns from ExactMerge actions/release-finalize/release_finalize.py.
     file_name = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
     sdist = re.compile(r"(.+)-([^-]+)\.tar\.gz")
 
