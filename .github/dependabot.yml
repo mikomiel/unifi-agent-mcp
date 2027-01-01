@@ -9,13 +9,11 @@ updates:
       default-days: 3
       exclude:
         - "mikomiel/exactmerge*"
-        - "mikomiel/merge-guard*"
     groups:
       # The first group that matches wins. ExactMerge gets a pull request of its own.
       exactmerge:
         patterns:
           - "mikomiel/exactmerge*"
-          - "mikomiel/merge-guard*"
       actions:
         patterns: ["*"]
   - package-ecosystem: gomod
