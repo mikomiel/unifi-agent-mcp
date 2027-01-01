@@ -172,7 +172,7 @@ def standalone_archive(
     epoch: int,
 ) -> Path:
     """Build a standalone .tar.gz (POSIX) or .zip (Windows) archive without sdist naming."""
-    # Underscores keep merge-guard's release-finalize from matching this as a PyPI sdist.
+    # Underscores keep ExactMerge's release-finalize from matching this as a PyPI sdist.
     top = f"{NAME}_{version}_{goos}_{goarch}"
     suffix = ".exe" if goos == "windows" else ""
     files = dict(
