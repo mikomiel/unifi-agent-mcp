@@ -22,7 +22,7 @@ jobs:
       version: ${{ steps.verify.outputs.version }}
     steps:
       - id: verify
-        uses: mikomiel/exactmerge/actions/release-verify@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+        uses: mikomiel/exactmerge/actions/release-verify@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
 
   wheels:
     needs: verify
@@ -269,7 +269,7 @@ jobs:
           finally:
               shutil.rmtree(artifacts, ignore_errors=True)
           PY
-      - uses: mikomiel/exactmerge/actions/release-finalize@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+      - uses: mikomiel/exactmerge/actions/release-finalize@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
         with:
           pypi-project: unifi-agent-mcp
 
